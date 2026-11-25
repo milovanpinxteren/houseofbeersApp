@@ -1,5 +1,11 @@
 # House of Beers App
 
+**Working mode: architect/manager.** Read
+`C:/Code/houseofbeers_shopify/ORCHESTRATION.md` before doing any work. The main
+session plans, specs, and reviews; Sonnet/Haiku builder agents execute. It also
+maps the cross-repo state shared with `houseofbeers_shopify` and
+`houseofbeers_whatsapp`.
+
 ## Project Overview
 A loyalty and community app for houseofbeers.nl. This is a new project built from scratch. The app targets existing loyal customers — SEO is not a concern.
 
