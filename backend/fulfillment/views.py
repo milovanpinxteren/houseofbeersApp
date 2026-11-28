@@ -112,25 +112,72 @@ def _dispatch_sync(log):
 
 
 class PickupDaysView(APIView):
-    """The pickup days on offer, with the caller's RSVP status per day."""
+    """The pickup days on offer, with the caller's RSVP status per day.
+
+    A day the member announced stays visible after the cutoff drops it from
+    the offer, as a ``locked`` entry — read-only, until the date itself has
+    passed (the day of pickup still shows). Without this the member's own
+    confirmed choice vanished from the UI at noon the day before. The POST
+    validation still only accepts offered days, so a locked day can never
+    be (re-)announced.
+    """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        days = get_offered_days()
+        offered = get_offered_days()
+        offered_dates = {d['date'] for d in offered}
+        today = _local_now().date()
         rsvp_dates = set(
             PickupRSVP.objects.filter(
                 user=request.user,
                 status=PickupRSVP.STATUS_ACTIVE,
-                date__in=[d['date'] for d in days],
+                date__gte=today,
             ).values_list('date', flat=True)
         )
+
+        days = [
+            {
+                'date': d['date'],
+                'open_time': d['open_time'],
+                'close_time': d['close_time'],
+                'rsvp': d['date'] in rsvp_dates,
+                'locked': False,
+            }
+            for d in offered
+        ]
+
+        locked_dates = sorted(rsvp_dates - offered_dates)
+        if locked_dates:
+            schedules = {}
+            for schedule in PickupSchedule.objects.filter(active=True):
+                schedules.setdefault(schedule.weekday, schedule)
+            for day in locked_dates:
+                # Times are best effort: the schedule may have changed (or
+                # been deactivated) since the RSVP was made — null then.
+                schedule = schedules.get(day.weekday())
+                days.append({
+                    'date': day,
+                    'open_time': schedule.open_time if schedule else None,
+                    'close_time': schedule.close_time if schedule else None,
+                    'rsvp': True,
+                    'locked': True,
+                })
+            days.sort(key=lambda d: d['date'])
+
         return Response({
             'days': [
                 {
                     'date': d['date'].isoformat(),
-                    'open_time': d['open_time'].strftime('%H:%M'),
-                    'close_time': d['close_time'].strftime('%H:%M'),
-                    'rsvp': d['date'] in rsvp_dates,
+                    'open_time': (
+                        d['open_time'].strftime('%H:%M')
+                        if d['open_time'] else None
+                    ),
+                    'close_time': (
+                        d['close_time'].strftime('%H:%M')
+                        if d['close_time'] else None
+                    ),
+                    'rsvp': d['rsvp'],
+                    'locked': d['locked'],
                 }
                 for d in days
             ]

@@ -6,12 +6,17 @@ import { apiFetch } from './client';
 export interface PickupDay {
   /** ISO date, e.g. '2026-09-25'. */
   date: string;
-  /** 'HH:MM' */
-  open_time: string;
-  /** 'HH:MM' */
-  close_time: string;
+  /** 'HH:MM'; null only on locked days whose schedule changed since. */
+  open_time: string | null;
+  /** 'HH:MM'; null only on locked days whose schedule changed since. */
+  close_time: string | null;
   /** Whether the current user has announced they're coming this day. */
   rsvp: boolean;
+  /**
+   * Past the cutoff: the member's confirmed choice, shown read-only until
+   * the date has passed. Never announceable or cancellable from the app.
+   */
+  locked: boolean;
 }
 
 export interface PickupRsvpResult {

@@ -105,7 +105,7 @@ class OfferedDaysTest(PickupBaseTest):
             data = self.client.get('/api/pickup/days/').json()
         self.assertEqual(data['days'][0], {
             'date': '2026-09-18', 'open_time': '10:00',
-            'close_time': '20:00', 'rsvp': False,
+            'close_time': '20:00', 'rsvp': False, 'locked': False,
         })
         by_date = {d['date']: d for d in data['days']}
         self.assertTrue(by_date['2026-09-19']['rsvp'])
@@ -123,6 +123,103 @@ class OfferedDaysTest(PickupBaseTest):
     def test_requires_auth(self):
         self.client.force_authenticate(user=None)
         self.assertEqual(self.client.get('/api/pickup/days/').status_code, 401)
+
+
+class LockedDaysTest(PickupBaseTest):
+    """A member's confirmed choice stays visible (read-only, `locked`) after
+    the cutoff drops the date from the offer, until the date has passed."""
+
+    # Thursday 13:00 — past the noon cutoff, so Friday 18 Sep is no longer
+    # offered, but an RSVP for it must stay visible.
+    THURSDAY_AFTER_CUTOFF = datetime(2026, 9, 17, 13, 0)
+
+    def get_days(self):
+        return self.client.get('/api/pickup/days/').json()['days']
+
+    def test_rsvp_stays_visible_locked_past_cutoff(self):
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 18))
+        with freeze_now(self.THURSDAY_AFTER_CUTOFF):
+            days = self.get_days()
+        by_date = {d['date']: d for d in days}
+        self.assertEqual(by_date['2026-09-18'], {
+            'date': '2026-09-18', 'open_time': '10:00',
+            'close_time': '20:00', 'rsvp': True, 'locked': True,
+        })
+        # Date order holds: the locked Friday precedes the offered Saturday.
+        self.assertEqual(
+            [d['date'] for d in days[:2]], ['2026-09-18', '2026-09-19'],
+        )
+
+    def test_rsvp_still_visible_on_the_pickup_day_itself(self):
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 18))
+        with freeze_now(datetime(2026, 9, 18, 9, 0)):
+            days = self.get_days()
+        by_date = {d['date']: d for d in days}
+        self.assertTrue(by_date['2026-09-18']['locked'])
+        self.assertTrue(by_date['2026-09-18']['rsvp'])
+
+    def test_rsvp_gone_the_day_after(self):
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 18))
+        with freeze_now(datetime(2026, 9, 19, 9, 0)):
+            days = self.get_days()
+        self.assertNotIn('2026-09-18', {d['date'] for d in days})
+
+    def test_locked_day_still_not_rsvpable(self):
+        # Locked means visible, never announceable: the POST validation
+        # keeps rejecting a date past its cutoff.
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 18))
+        other = User.objects.create_user(
+            username='joke', email='joke@example.com', password='x',
+        )
+        for user in [self.user, other]:
+            self.client.force_authenticate(user=user)
+            with freeze_now(self.THURSDAY_AFTER_CUTOFF):
+                response = self.client.post(
+                    '/api/pickup/rsvp/', {'date': '2026-09-18'}, format='json',
+                )
+            self.assertEqual(response.status_code, 400)
+
+    def test_offered_days_report_locked_false(self):
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 19))
+        with freeze_now(WEDNESDAY_9AM):
+            days = self.get_days()
+        self.assertEqual(len(days), 6)
+        self.assertTrue(all(d['locked'] is False for d in days))
+
+    def test_cancelled_rsvp_never_appears_locked(self):
+        PickupRSVP.objects.create(
+            user=self.user, date=date(2026, 9, 18), status='cancelled',
+        )
+        with freeze_now(self.THURSDAY_AFTER_CUTOFF):
+            days = self.get_days()
+        self.assertNotIn('2026-09-18', {d['date'] for d in days})
+
+    def test_locked_day_without_schedule_has_null_times(self):
+        # Row created directly — the API would never offer a Sunday, but the
+        # schedule can change (or deactivate) after an RSVP was made. The
+        # UI must tolerate null times.
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 20))
+        with freeze_now(WEDNESDAY_9AM):
+            days = self.get_days()
+        by_date = {d['date']: d for d in days}
+        entry = by_date['2026-09-20']
+        self.assertTrue(entry['locked'])
+        self.assertTrue(entry['rsvp'])
+        self.assertIsNone(entry['open_time'])
+        self.assertIsNone(entry['close_time'])
+
+    def test_locked_and_offered_rsvps_coexist(self):
+        # Coming on two days: Friday is locked by the cutoff, Saturday is
+        # still an offered (cancellable) RSVP.
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 18))
+        PickupRSVP.objects.create(user=self.user, date=date(2026, 9, 19))
+        with freeze_now(self.THURSDAY_AFTER_CUTOFF):
+            days = self.get_days()
+        by_date = {d['date']: d for d in days}
+        self.assertTrue(by_date['2026-09-18']['locked'])
+        self.assertTrue(by_date['2026-09-18']['rsvp'])
+        self.assertFalse(by_date['2026-09-19']['locked'])
+        self.assertTrue(by_date['2026-09-19']['rsvp'])
 
 
 @patch('fulfillment.views._dispatch_sync')

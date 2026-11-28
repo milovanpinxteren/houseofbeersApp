@@ -95,7 +95,9 @@ export function PickupSection({
   }, [autoExpand]);
 
   async function toggleDay(day: PickupDay) {
-    if (busyDate) return;
+    // A locked day is the member's confirmed choice past the cutoff:
+    // visible, but no longer changeable or cancellable (owner decision).
+    if (busyDate || day.locked) return;
     setBusyDate(day.date);
     try {
       const result = day.rsvp
@@ -186,15 +188,16 @@ export function PickupSection({
                 <Pressable
                   key={day.date}
                   onPress={() => toggleDay(day)}
-                  disabled={busyDate !== null}
+                  disabled={busyDate !== null || day.locked}
                   accessibilityRole="button"
                   accessibilityState={{
                     selected: day.rsvp,
-                    disabled: busyDate !== null,
+                    disabled: busyDate !== null || day.locked,
                   }}
                   style={({ pressed }) => [
                     styles.tile,
                     day.rsvp && styles.tileSelected,
+                    day.locked && styles.tileLocked,
                     busyDate !== null && styles.tileBusy,
                     pressed && styles.pressed,
                   ]}
@@ -202,7 +205,7 @@ export function PickupSection({
                   <View style={styles.tileWeekdayRow}>
                     {day.rsvp && (
                       <Ionicons
-                        name="checkmark"
+                        name={day.locked ? 'lock-closed' : 'checkmark'}
                         size={12}
                         color={colors.background}
                       />
@@ -226,11 +229,13 @@ export function PickupSection({
                   >
                     {month}
                   </Text>
-                  <Text
-                    style={[styles.tileTime, day.rsvp && styles.tileTimeSelected]}
-                  >
-                    {`${compactTime(day.open_time)}–${compactTime(day.close_time)} u`}
-                  </Text>
+                  {day.open_time && day.close_time && (
+                    <Text
+                      style={[styles.tileTime, day.rsvp && styles.tileTimeSelected]}
+                    >
+                      {`${compactTime(day.open_time)}–${compactTime(day.close_time)} u`}
+                    </Text>
+                  )}
                 </Pressable>
               );
                 })}
@@ -238,6 +243,9 @@ export function PickupSection({
             ))}
           </View>
 
+          {days.some((d) => d.locked) && (
+            <Text style={styles.cutoffHint}>{t('pickup.lockedHint')}</Text>
+          )}
           <Text style={styles.cutoffHint}>{t('pickup.cutoffHint')}</Text>
 
           <View style={styles.divider} />
@@ -327,6 +335,9 @@ const styles = StyleSheet.create({
   },
   tileSelected: {
     backgroundColor: colors.primary,
+  },
+  tileLocked: {
+    opacity: 0.8,
   },
   tileBusy: {
     opacity: 0.6,
