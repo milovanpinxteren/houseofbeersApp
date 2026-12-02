@@ -1,3 +1,5 @@
+import logging
+
 from django.conf import settings
 from django.contrib import admin, messages
 from django.db import models
@@ -5,6 +7,8 @@ from django.utils import timezone
 
 from .models import (Broadcast, NotificationDelivery, NotificationKindSetting,
                      NotificationPreference, PushSubscription)
+
+logger = logging.getLogger(__name__)
 
 
 @admin.register(NotificationKindSetting)
@@ -312,7 +316,27 @@ class BroadcastAdmin(admin.ModelAdmin):
         from .tasks import send_broadcast
         obj = Broadcast.objects.get(pk=pk)
         count = obj.resolve_recipients().count()
-        send_broadcast.delay(pk)
+        try:
+            send_broadcast.delay(pk)
+        except Exception as exc:
+            # The task never ran, so nothing was sent - the row must not be
+            # left looking queued/draft-as-if-nothing-happened. STATUS_FAILED
+            # is the same state send_broadcast itself sets when it blows up
+            # mid-run, so this reads consistently in the changelist/filter.
+            logger.exception(
+                "Could not queue send_broadcast for broadcast %s", pk,
+            )
+            Broadcast.objects.filter(pk=pk).update(
+                status=Broadcast.STATUS_FAILED,
+                error=str(exc)[:1000],
+            )
+            self.message_user(
+                request,
+                f'"{obj.title}" could not be queued - nothing was sent. '
+                f'See the server logs.',
+                level=messages.ERROR,
+            )
+            return
         self.message_user(
             request,
             f'"{obj.title}" queued for {count} recipient(s). '
@@ -323,12 +347,24 @@ class BroadcastAdmin(admin.ModelAdmin):
     def queue_selected(self, request, queryset):
         from .tasks import send_broadcast
 
-        queued, skipped = 0, 0
+        queued, skipped, failed = 0, 0, 0
         for broadcast in queryset:
             if not broadcast.is_editable:
                 skipped += 1
                 continue
-            send_broadcast.delay(broadcast.pk)
+            try:
+                send_broadcast.delay(broadcast.pk)
+            except Exception as exc:
+                logger.exception(
+                    "Could not queue send_broadcast for broadcast %s",
+                    broadcast.pk,
+                )
+                Broadcast.objects.filter(pk=broadcast.pk).update(
+                    status=Broadcast.STATUS_FAILED,
+                    error=str(exc)[:1000],
+                )
+                failed += 1
+                continue
             queued += 1
 
         if queued:
@@ -338,6 +374,13 @@ class BroadcastAdmin(admin.ModelAdmin):
                 request,
                 f"Skipped {skipped} already sent or in progress.",
                 level=messages.WARNING,
+            )
+        if failed:
+            self.message_user(
+                request,
+                f"Could not queue {failed} message(s) - nothing was sent "
+                f"for them. See the server logs.",
+                level=messages.ERROR,
             )
 
     @admin.action(description='Send a preview to myself only')

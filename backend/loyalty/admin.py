@@ -1,5 +1,5 @@
 import logging
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.utils.html import format_html
@@ -298,19 +298,68 @@ class PointsBalanceAdmin(admin.ModelAdmin):
 
     @admin.action(description='Trigger full points recalculation')
     def trigger_full_sync(self, request, queryset):
-        """Dispatch full sync tasks for selected users."""
+        """
+        Dispatch full sync tasks for selected users.
+
+        Falls back to running the sync inline when Celery cannot be reached
+        (mirrors the plain `manage.py sync_points --type full` command,
+        which runs synchronously by default - --async is the opt-in). A
+        full sync is a bounded, staff-triggered recalculation for however
+        many users got selected here, not a fan-out to customers, so
+        blocking the admin request for a handful of users is an acceptable
+        trade for "it actually ran" over "silently never happened". This is
+        NOT the right pattern for broadcasts (see BroadcastAdmin) - sending
+        messages inline would hold the request open while mailing/pushing
+        customers, and a timeout mid-send is worse than a clear error.
+        """
         from loyalty.tasks import full_sync_user_points
 
-        count = 0
+        queued = 0
+        ran_sync = 0
+        failed = 0
         for balance in queryset:
-            if balance.user.shopify_customer_id:
+            if not balance.user.shopify_customer_id:
+                continue
+            try:
                 full_sync_user_points.delay(balance.user.id)
-                count += 1
+                queued += 1
+            except Exception:
+                logger.exception(
+                    "Could not queue full_sync_user_points for user %s; "
+                    "running it synchronously instead",
+                    balance.user_id,
+                )
+                try:
+                    full_sync_user_points(balance.user.id)
+                    ran_sync += 1
+                except Exception:
+                    logger.exception(
+                        "Synchronous full sync also failed for user %s",
+                        balance.user_id,
+                    )
+                    failed += 1
 
-        if count:
-            self.message_user(request, f"Full sync dispatched for {count} user(s).")
-        else:
-            self.message_user(request, "No users with Shopify accounts selected.", level='warning')
+        if queued:
+            self.message_user(request, f"Full sync dispatched for {queued} user(s).")
+        if ran_sync:
+            self.message_user(
+                request,
+                f"Task queue unavailable - ran full sync immediately for "
+                f"{ran_sync} user(s) instead.",
+                level=messages.WARNING,
+            )
+        if failed:
+            self.message_user(
+                request,
+                f"Full sync could not be queued or run for {failed} user(s). "
+                f"Nothing happened for them - see the server logs.",
+                level=messages.ERROR,
+            )
+        if not (queued or ran_sync or failed):
+            self.message_user(
+                request, "No users with Shopify accounts selected.",
+                level=messages.WARNING,
+            )
 
     def save_model(self, request, obj, form, change):
         """Create a transaction record when balance is manually adjusted."""
