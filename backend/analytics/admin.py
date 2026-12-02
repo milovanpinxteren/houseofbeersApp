@@ -1,3 +1,5 @@
+import logging
+
 from django.contrib import admin
 from django.core.cache import cache
 from django.http import HttpResponseRedirect
@@ -10,6 +12,8 @@ from datetime import date, datetime, time, timedelta
 
 from .models import UsageEvent
 from .tasks import build_revenue_report, revenue_cache_key, REVENUE_RUNNING_TTL
+
+logger = logging.getLogger(__name__)
 
 
 @admin.register(UsageEvent)
@@ -87,6 +91,18 @@ class AnalyticsDashboardAdmin(admin.ModelAdmin):
         except Exception:
             # Broker unreachable — degrade to a visible failed state instead
             # of breaking the dashboard.
+            #
+            # LOG IT. This block swallowed a ModuleNotFoundError for four days
+            # (02-12-2026): the web image was missing `packaging`, which
+            # kombu's redis transport imports, so every .delay() from a request
+            # raised here. The dashboard dutifully showed "could not be built
+            # (Shopify or task-queue error)" while the worker logs stayed empty
+            # — nothing was ever queued, so there was nothing for the worker to
+            # say. An except that writes a failed state without a traceback
+            # hides exactly the failure it is there to survive.
+            logger.exception(
+                "Could not enqueue build_revenue_report for %s..%s", start, end
+            )
             cache.set(
                 key,
                 {'status': 'failed', 'built_at': timezone.now().isoformat()},

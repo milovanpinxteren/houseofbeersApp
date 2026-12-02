@@ -8,6 +8,14 @@ django-cors-headers>=4.3,<5.0
 # Celery
 celery[redis]>=5.3,<6.0
 redis>=5.0,<6.0
+# Pinned on purpose, even though it is a transitive dependency: kombu's redis
+# transport does `from packaging.version import Version` at module import, so
+# without it EVERY .delay() raises ModuleNotFoundError the moment Celery first
+# touches its transport. Left unpinned it is whatever the build happens to
+# resolve — on 02-12-2026 the web image had it missing while the worker image
+# had 26.3, and every background task dispatched from a web request silently
+# failed for days. Pin it so both images are built from the same explicit set.
+packaging>=24.0,<27.0
 
 # Web Push (PWA notifications)
 pywebpush>=2.0,<3.0
