@@ -5,9 +5,29 @@ python-decouple>=3.8,<4.0
 requests>=2.31,<3.0
 django-cors-headers>=4.3,<5.0
 
-# Celery
-celery[redis]>=5.3,<6.0
-redis>=5.0,<6.0
+# Celery — EXACT pins on purpose. Read this before loosening anything.
+#
+# These three travel together and this repo has no lockfile, so a range pin
+# means every build rolls the dice. Two separate failures on 02-12-2026 came
+# out of that:
+#
+#   1. The 28-11 web image resolved celery 5.4.0 + kombu 5.7.0 and silently
+#      dropped `packaging` — every .delay() from a web request raised
+#      ModuleNotFoundError for four days (see fd5bc33).
+#   2. The first rebuild after that resolved kombu 5.7.0 again, which demands
+#      redis-py >= 6.1.0 while `redis<6.0` capped it at 5.3.1. The worker
+#      refused to boot with kombu.exceptions.VersionMismatch and Dokku
+#      rejected the whole deploy.
+#
+# The versions below are the ones the WORKER container has actually been
+# running since 15-11-2026 without trouble — copied from production, not
+# chosen from a changelog. kombu 5.6.2 is the key one: 5.7.x moves the
+# redis-py floor to 6.1.0, which is a redis-py major bump that also touches
+# the Django cache backend, so it needs its own testing round rather than
+# arriving by accident in an unrelated deploy.
+celery[redis]==5.6.3
+kombu==5.6.2
+redis==5.3.1
 # Pinned on purpose, even though it is a transitive dependency: kombu's redis
 # transport does `from packaging.version import Version` at module import, so
 # without it EVERY .delay() raises ModuleNotFoundError the moment Celery first
