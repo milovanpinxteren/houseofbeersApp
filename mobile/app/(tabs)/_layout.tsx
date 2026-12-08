@@ -57,12 +57,31 @@ function ProfileBackButton() {
 const TAB_ICON_SIZE = 26;
 
 /**
- * One tab icon: outline when idle, filled inside a beige pill when focused.
+ * Bottom-bar height, excluding the device's bottom inset.
  *
- * The pill is what carries the active state at this size — tint alone reads as
- * a lighter icon, not as "you are here". It lives inside the stock tab bar
- * (tabBarIcon only), so none of react-navigation's layout, a11y or press
- * behaviour has to be reimplemented.
+ * react-navigation hands the icon a FIXED 28pt slot and gives the label
+ * whatever is left, with overflow:hidden — so one tab item needs
+ * 28 (icon slot) + 14 (label lineHeight) + 10 (the item's own padding: 5) = 52.
+ * The active highlight is inset from the bar by TAB_ITEM_MARGIN_V on both
+ * sides, which costs another 2x4, and the bar's own padding another 2+4:
+ * 52 + 8 + 6 = 66, so 68 keeps 2pt of slack. At 64 the label box was squeezed
+ * to 11pt and "Community" lost the descender on its y.
+ */
+const TAB_BAR_HEIGHT = 68;
+const TAB_ITEM_MARGIN_V = 4;
+
+/** Tab-screen header height, excluding the status-bar inset. */
+const HEADER_HEIGHT = 72;
+
+/**
+ * One tab icon: outline when idle, filled when focused.
+ *
+ * The active state itself is carried by the highlight behind the whole tab
+ * item (tabBarActiveBackgroundColor + styles.tabItem), not by anything here —
+ * this helper only does the filled/outline swap and anchors the unread badge
+ * to the glyph. It lives inside the stock tab bar (tabBarIcon only), so none
+ * of react-navigation's layout, a11y or press behaviour has to be
+ * reimplemented.
  */
 function TabBarIcon({
   name,
@@ -76,23 +95,21 @@ function TabBarIcon({
   badgeCount?: number;
 }) {
   return (
-    <View style={[styles.iconPill, focused && styles.iconPillFocused]}>
-      {/* Inner wrapper hugs the glyph so the badge stays pinned to the icon
-          instead of to the pill's padded edge. */}
-      <View style={styles.iconWrap}>
-        <Ionicons
-          name={focused ? name : `${name}-outline`}
-          size={TAB_ICON_SIZE}
-          color={color}
-        />
-        {badgeCount > 0 && (
-          <View style={styles.badge}>
-            <Text style={styles.badgeText} allowFontScaling={false}>
-              {badgeCount > 9 ? '9+' : badgeCount}
-            </Text>
-          </View>
-        )}
-      </View>
+    // The wrapper hugs the glyph so the badge stays pinned to the icon instead
+    // of to the edge of the tab item's (much wider) highlight.
+    <View style={styles.iconWrap}>
+      <Ionicons
+        name={focused ? name : `${name}-outline`}
+        size={TAB_ICON_SIZE}
+        color={color}
+      />
+      {badgeCount > 0 && (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText} allowFontScaling={false}>
+            {badgeCount > 9 ? '9+' : badgeCount}
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -127,6 +144,15 @@ export default function TabsLayout() {
       screenOptions={{
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.textMuted,
+        // The active state is a rounded rectangle behind the WHOLE tab item,
+        // icon and label together. react-navigation paints this colour on the
+        // item's inner pressable (which fills the item) and hard-codes that
+        // pressable's own radius to 0, so the rounding has to come from the
+        // outer item box: styles.tabItem clips it with overflow:'hidden'.
+        // Beige at 14%: visible as a lit surface, still dark enough that the
+        // filled icon stays the brightest thing in the bar.
+        tabBarActiveBackgroundColor: 'rgba(213, 200, 173, 0.14)',
+        tabBarItemStyle: styles.tabItem,
         tabBarStyle: {
           backgroundColor: colors.surfaceLow,
           // Beige at 8%: just enough to draw the bar's top edge when a screen
@@ -136,17 +162,12 @@ export default function TabsLayout() {
           borderTopColor: 'rgba(213, 200, 173, 0.08)',
           // Grow by the device's bottom inset so the bar sits above the
           // system gesture/navigation area instead of underneath it.
-          //
-          // 68 is the minimum that leaves the label its full line box.
-          // react-navigation gives the icon a FIXED 28pt slot (the focus pill
-          // overflows it, which is fine) and hands the label whatever is left,
-          // with overflow:hidden — so the budget is 28 (icon slot) + 14 (label
-          // lineHeight) + 10 (the tab item's own padding: 5) + 6 + 8 = 66.
-          // At 64 the label box was squeezed to 11pt and "Community" lost the
-          // descender on its y.
-          height: 68 + insets.bottom,
-          paddingTop: 6,
-          paddingBottom: 8 + insets.bottom,
+          // See TAB_BAR_HEIGHT for the vertical budget; the bar's own padding
+          // is deliberately small because the highlight's margin now supplies
+          // most of the breathing room.
+          height: TAB_BAR_HEIGHT + insets.bottom,
+          paddingTop: 2,
+          paddingBottom: 4 + insets.bottom,
         },
         // The bar is fixed-height, so labels must not follow the system font
         // scale: on phones with enlarged text the scaled label overflowed the
@@ -162,7 +183,14 @@ export default function TabsLayout() {
           lineHeight: 14,
           letterSpacing: 0.6,
         },
-        headerStyle: { backgroundColor: colors.background },
+        // Taller than react-navigation's 64pt default, so the wordmark and the
+        // avatar both get room. The header's status-bar spacer lives INSIDE
+        // this height, hence + insets.top: without it the content area would
+        // shrink by the inset on devices that have one.
+        headerStyle: {
+          backgroundColor: colors.background,
+          height: HEADER_HEIGHT + insets.top,
+        },
         headerShadowVisible: false,
         headerTintColor: colors.text,
         headerTitleStyle: {
@@ -269,10 +297,10 @@ const styles = StyleSheet.create({
   // transparency. The old 30x124 box was far wider than that ratio, so
   // resizeMode="contain" letterboxed the mark down to ~51pt wide with 73pt of
   // dead space beside it — which is why it read as small. Box the logo at its
-  // true ratio so 36pt of height is 36pt of actual wordmark.
+  // true ratio so 40pt of height is 40pt of actual wordmark.
   logo: {
-    height: 36,
-    width: 61,
+    height: 40,
+    width: 67,
   },
   // Same metrics as the sub-stack back button: the wider web padding keeps the
   // chevron off the viewport edge, hitSlop carries the 44pt target.
@@ -283,16 +311,15 @@ const styles = StyleSheet.create({
   backButtonPressed: {
     opacity: 0.6,
   },
-  iconPill: {
-    paddingHorizontal: 16,
-    paddingVertical: 5,
-    borderRadius: borderRadius.pill,
-    backgroundColor: 'transparent',
-  },
-  iconPillFocused: {
-    // Beige at 14%: visible as a lit surface, still dark enough that the
-    // filled icon stays the brightest thing in the bar.
-    backgroundColor: 'rgba(213, 200, 173, 0.14)',
+  // The box the active highlight is painted in. The margins inset it from the
+  // bar so the highlight reads as a lifted surface rather than a full-bleed
+  // band; overflow:'hidden' is what makes the radius bite, because
+  // react-navigation puts the background colour on a child of this view.
+  tabItem: {
+    marginHorizontal: 6,
+    marginVertical: TAB_ITEM_MARGIN_V,
+    borderRadius: borderRadius.md,
+    overflow: 'hidden',
   },
   iconWrap: {
     justifyContent: 'center',

@@ -3,7 +3,15 @@ import { Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CommonActions } from '@react-navigation/native';
 import { router, useNavigation } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme/colors';
+
+/**
+ * Sub-screen headers match the tab-screen headers in app/(tabs)/_layout.tsx
+ * (HEADER_HEIGHT there). They are the same bar to the user: pushing from a tab
+ * into e.g. Bestellingen must not make the top of the app jump 8pt shorter.
+ */
+const SUB_HEADER_HEIGHT = 72;
 
 /**
  * One navigation model for the hidden sub-screen stacks ((profile) and
@@ -49,10 +57,21 @@ function BackButton({ navigation, fallback }: { navigation: any; fallback: strin
  * Shared header styling + back button for a sub-screen stack.
  * `fallbackFor` maps a route name to the tab root used when there is no
  * navigation history at all.
+ *
+ * Reads the safe-area inset, so it is effectively a hook: call it from a
+ * component's render (both stack _layout files do, in the screenOptions prop),
+ * never from a callback or a condition.
  */
 export function subStackScreenOptions(fallbackFor: (routeName: string) => string) {
+  const insets = useSafeAreaInsets();
+
   return ({ navigation, route }: { navigation: any; route: any }) => ({
-    headerStyle: { backgroundColor: colors.background },
+    // The status-bar spacer sits inside this height, so add the inset back —
+    // same arithmetic as the tab headers.
+    headerStyle: {
+      backgroundColor: colors.background,
+      height: SUB_HEADER_HEIGHT + insets.top,
+    },
     headerShadowVisible: false,
     headerTintColor: colors.text,
     headerTitleStyle: {
