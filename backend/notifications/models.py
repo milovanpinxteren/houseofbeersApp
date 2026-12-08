@@ -241,13 +241,21 @@ class Broadcast(models.Model):
     STATUS_SENDING = 'sending'
     STATUS_SENT = 'sent'
     STATUS_FAILED = 'failed'
+    STATUS_CANCELLED = 'cancelled'
     STATUS_CHOICES = [
         (STATUS_DRAFT, 'Draft - not sent'),
         (STATUS_SCHEDULED, 'Scheduled'),
         (STATUS_SENDING, 'Sending...'),
         (STATUS_SENT, 'Sent'),
         (STATUS_FAILED, 'Failed'),
+        (STATUS_CANCELLED, 'Cancelled'),
     ]
+
+    # Once the fan-out has started, the message is history: the service API
+    # refuses to rewrite it and the claim in send_broadcast will not pick it
+    # up again. Everything else (draft, scheduled, failed, cancelled) is
+    # still safe to rewrite or cancel.
+    IMMUTABLE_STATUSES = (STATUS_SENDING, STATUS_SENT)
 
     AUDIENCE_ALL = 'all'
     AUDIENCE_SELECTED = 'selected'
@@ -314,6 +322,18 @@ class Broadcast(models.Model):
         settings.AUTH_USER_MODEL, null=True, blank=True,
         on_delete=models.SET_NULL, related_name='created_broadcasts',
     )
+
+    # Idempotency key for messages scheduled by an external system (hob, via
+    # /api/service/notifications/). NULL for everything an admin writes here:
+    # unique would reject a second empty string, so this must stay null
+    # rather than blank. Not exposed as an editable admin field.
+    external_ref = models.CharField(
+        max_length=100, null=True, blank=True, default=None, unique=True,
+        help_text='Set by the system that scheduled this message '
+                  '(e.g. a WhatsApp drop reminder). Empty for messages '
+                  'written here.',
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     sent_at = models.DateTimeField(null=True, blank=True)
 

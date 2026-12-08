@@ -260,14 +260,19 @@ class BroadcastAdmin(admin.ModelAdmin):
         }),
         ('Result', {
             'fields': ('status', 'recipient_count', 'push_sent_count',
-                       'email_sent_count', 'sent_at', 'error', 'created_by'),
+                       'email_sent_count', 'sent_at', 'error', 'created_by',
+                       'external_ref'),
             'classes': ('collapse',),
         }),
     )
 
     def get_readonly_fields(self, request, obj=None):
+        # external_ref is never typed here: it is the external scheduler's
+        # idempotency key, and a blank value saved from this form would
+        # collide on the unique constraint.
         base = ['status', 'recipient_count', 'push_sent_count',
-                'email_sent_count', 'sent_at', 'error', 'created_by']
+                'email_sent_count', 'sent_at', 'error', 'created_by',
+                'external_ref']
         if obj and not obj.is_editable:
             # Editing an already-sent message would misrepresent what went out.
             return base + ['title', 'body', 'url', 'kind', 'audience',

@@ -1108,6 +1108,35 @@ Contract is FROZEN (hob implements against it):
 Re-push while `pending` updates everything including the event (move to
 another stream). Tests: `backend/events/test_service_api.py`.
 
+### Service notifications API & hob drop pushes (2026-12-08)
+
+Hob schedules push broadcasts around a product drop: a reminder ~1h before
+it opens, and a "de bieren staan online" message at now+5min. App side:
+`/api/service/notifications/` (`notifications/service_api.py` +
+`service_urls.py`), HMAC decorator reused from `loyalty.service_api`.
+Contract is FROZEN (hob implements against it):
+
+| Endpoint | Does |
+|---|---|
+| `upsert/` | Create/update a `Broadcast`, idempotent on `external_ref` (new field: unique, NULL for everything an admin writes — never editable in the admin, a blank string would collide). Required: external_ref, title, body, `scheduled_for` (ISO 8601 **with** offset). Optional: url (default `/`), kind (default `announcement`, validated against `NotificationKindSetting.KIND_CHOICES`), audience (default `push_only`; only `all`/`push_only` — `selected` needs a recipient list this API cannot carry). 201 `{status: 'created'}` / 200 `{status: 'updated'}` / 200 `{status: 'already_sent'}` once the row is `sending`/`sent` (fields stay untouched). |
+| `cancel/` | `{external_ref}` → status `cancelled`. 200 `{status: 'noop'}` for an unknown ref or an already-cancelled one, `{status: 'already_sent'}` for one that already went out. |
+
+- **Nothing is sent in the request.** The row lands as `status='scheduled'`
+  with `send_now=True` (the admin's own scheduled path) and the existing
+  `process_scheduled_broadcasts` beat task (every 5 min) queues it. Hence a
+  `scheduled_for` in the **past is valid** — it means "next tick". Only
+  malformed or naive datetimes are refused (400).
+- **New `Broadcast.STATUS_CANCELLED`** instead of deleting the row or
+  reusing `draft`: the poller filters on `scheduled`, `send_broadcast`'s
+  claim only accepts `scheduled`/`draft`, and `is_editable`/`queue_selected`
+  already refuse anything else — so a cancelled message is inert, and the
+  merchant can still see in the admin that it existed and was called off.
+- Over-long title/body/url is trimmed to the column width (phones truncate
+  anyway); an over-long `external_ref` is a 400 — silently trimming an
+  idempotency key invites collisions.
+- Re-pressing after a cancel revives the same row back to `scheduled`.
+- Tests: `backend/notifications/test_service_api.py`.
+
 ---
 
 ## Planned Features (Not Yet Implemented)
