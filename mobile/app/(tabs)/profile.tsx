@@ -21,6 +21,7 @@ import { syncShopify, updateProfile } from '../../src/api/auth';
 import { getMyProfile, updateMyProfile } from '../../src/api/community';
 import { t } from '../../src/i18n';
 import { colors, spacing, borderRadius, fonts, type } from '../../src/theme/colors';
+import { getUserInitials } from '../../src/utils/initials';
 import { Screen, Card, Button, ListItem, SectionHeader, useToast } from '../../src/components/ui';
 import BirthdaySettings from '../../src/components/BirthdaySettings';
 import NotificationSettings from '../../src/components/NotificationSettings';
@@ -137,12 +138,8 @@ export default function ProfileScreen() {
       ? `${user?.first_name || ''} ${user?.last_name || ''}`.trim()
       : t('profile.guest');
 
-  const initials = (() => {
-    const first = user?.first_name?.trim()?.[0] || '';
-    const last = user?.last_name?.trim()?.[0] || '';
-    if (first || last) return `${first}${last}`.toUpperCase();
-    return (user?.email?.[0] || '?').toUpperCase();
-  })();
+  // Shared with the header avatar button (src/components/HeaderProfileButton).
+  const initials = getUserInitials(user) ?? '?';
 
   return (
     <Screen refreshing={isRefreshing} onRefresh={handleRefresh}>

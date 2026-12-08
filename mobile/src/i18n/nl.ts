@@ -25,6 +25,8 @@ export default {
     clearSelection: 'Wissen',
     disconnect: 'Ontkoppelen',
     genericError: 'Er ging iets mis. Probeer het opnieuw.',
+    // Schermlezer-label voor een terugpijl; wordt nooit als tekst getoond.
+    back: 'Terug',
   },
 
   // Tabs

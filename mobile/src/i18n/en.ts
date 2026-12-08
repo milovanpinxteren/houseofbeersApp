@@ -25,6 +25,8 @@ export default {
     clearSelection: 'Clear',
     disconnect: 'Disconnect',
     genericError: 'Something went wrong. Please try again.',
+    // Screen-reader label for a back chevron; never rendered as text.
+    back: 'Back',
   },
 
   // Tabs

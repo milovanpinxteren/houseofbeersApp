@@ -1,14 +1,15 @@
 import { Tabs, router, useNavigation } from 'expo-router';
-import { Image, StyleSheet, View, Text, TouchableOpacity } from 'react-native';
+import { Image, Platform, Pressable, StyleSheet, View, Text, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { t } from '../../src/i18n';
-import { colors, fonts } from '../../src/theme/colors';
+import { colors, fonts, borderRadius } from '../../src/theme/colors';
 import { useState, useCallback, useEffect } from 'react';
 import { getFavorites } from '../../src/api/recommendations';
 import { getUnreadCount } from '../../src/api/community';
+import { HeaderProfileButton } from '../../src/components/HeaderProfileButton';
 
 function LogoTitle() {
   return (
@@ -19,6 +20,80 @@ function LogoTitle() {
         resizeMode="contain"
       />
     </TouchableOpacity>
+  );
+}
+
+/**
+ * Back arrow for the profile screen, which no longer has a tab of its own.
+ *
+ * Profile is still a tab route (so the bar stays visible), which means the
+ * navigator renders no native back button — but the only way in is now the
+ * header avatar, so it needs a way out. Deliberately the same chevron as the
+ * sub-screen stacks (src/navigation/subStack.tsx): to the user this is a
+ * pushed screen, so it must look like one.
+ */
+function ProfileBackButton() {
+  function handlePress() {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    // No history at all (the /profile deep link on a cold start): home.
+    router.replace('/');
+  }
+  return (
+    <Pressable
+      onPress={handlePress}
+      accessibilityRole="button"
+      accessibilityLabel={t('common.back')}
+      hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+      style={({ pressed }) => [styles.backButton, pressed && styles.backButtonPressed]}
+    >
+      <Ionicons name="chevron-back" size={26} color={colors.text} />
+    </Pressable>
+  );
+}
+
+const TAB_ICON_SIZE = 26;
+
+/**
+ * One tab icon: outline when idle, filled inside a beige pill when focused.
+ *
+ * The pill is what carries the active state at this size — tint alone reads as
+ * a lighter icon, not as "you are here". It lives inside the stock tab bar
+ * (tabBarIcon only), so none of react-navigation's layout, a11y or press
+ * behaviour has to be reimplemented.
+ */
+function TabBarIcon({
+  name,
+  focused,
+  color,
+  badgeCount = 0,
+}: {
+  name: 'home' | 'compass' | 'people' | 'star';
+  focused: boolean;
+  color: string;
+  badgeCount?: number;
+}) {
+  return (
+    <View style={[styles.iconPill, focused && styles.iconPillFocused]}>
+      {/* Inner wrapper hugs the glyph so the badge stays pinned to the icon
+          instead of to the pill's padded edge. */}
+      <View style={styles.iconWrap}>
+        <Ionicons
+          name={focused ? name : `${name}-outline`}
+          size={TAB_ICON_SIZE}
+          color={color}
+        />
+        {badgeCount > 0 && (
+          <View style={styles.badge}>
+            <Text style={styles.badgeText} allowFontScaling={false}>
+              {badgeCount > 9 ? '9+' : badgeCount}
+            </Text>
+          </View>
+        )}
+      </View>
+    </View>
   );
 }
 
@@ -59,18 +134,20 @@ export default function TabsLayout() {
           borderTopWidth: 0,
           // Grow by the device's bottom inset so the bar sits above the
           // system gesture/navigation area instead of underneath it.
-          height: 60 + insets.bottom,
-          paddingTop: 4,
-          paddingBottom: 6 + insets.bottom,
+          // Taller than the old 60 to fit the focus pill around the icon.
+          height: 64 + insets.bottom,
+          paddingTop: 6,
+          paddingBottom: 8 + insets.bottom,
         },
         // The bar is fixed-height, so labels must not follow the system font
         // scale: on phones with enlarged text the scaled label overflowed the
         // bar and its descenders (g, j, y) were clipped.
         tabBarAllowFontScaling: false,
         tabBarLabelStyle: {
-          fontSize: 10,
-          lineHeight: 13,
+          fontSize: 11,
+          lineHeight: 14,
           fontWeight: '600',
+          letterSpacing: 0.3,
         },
         headerStyle: { backgroundColor: colors.background },
         headerShadowVisible: false,
@@ -87,9 +164,10 @@ export default function TabsLayout() {
         name="index"
         options={{
           headerTitle: () => <LogoTitle />,
+          headerRight: () => <HeaderProfileButton />,
           tabBarLabel: t('tabs.home'),
-          tabBarIcon: ({ color, size, focused }) => (
-            <Ionicons name={focused ? 'home' : 'home-outline'} size={size} color={color} />
+          tabBarIcon: ({ color, focused }) => (
+            <TabBarIcon name="home" focused={focused} color={color} />
           ),
         }}
       />
@@ -97,9 +175,10 @@ export default function TabsLayout() {
         name="ontdek"
         options={{
           title: t('tabs.discover'),
+          headerRight: () => <HeaderProfileButton />,
           tabBarLabel: t('tabs.discover'),
-          tabBarIcon: ({ color, size, focused }) => (
-            <Ionicons name={focused ? 'compass' : 'compass-outline'} size={size} color={color} />
+          tabBarIcon: ({ color, focused }) => (
+            <TabBarIcon name="compass" focused={focused} color={color} />
           ),
         }}
       />
@@ -107,18 +186,15 @@ export default function TabsLayout() {
         name="community"
         options={{
           title: t('tabs.community'),
+          headerRight: () => <HeaderProfileButton />,
           tabBarLabel: t('tabs.community'),
-          tabBarIcon: ({ color, size, focused }) => (
-            <View>
-              <Ionicons name={focused ? 'people' : 'people-outline'} size={size} color={color} />
-              {unreadCount > 0 && (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>
-                    {unreadCount > 9 ? '9+' : unreadCount}
-                  </Text>
-                </View>
-              )}
-            </View>
+          tabBarIcon: ({ color, focused }) => (
+            <TabBarIcon
+              name="people"
+              focused={focused}
+              color={color}
+              badgeCount={unreadCount}
+            />
           ),
         }}
       />
@@ -126,9 +202,10 @@ export default function TabsLayout() {
         name="loyalty"
         options={{
           title: t('tabs.loyalty'),
+          headerRight: () => <HeaderProfileButton />,
           tabBarLabel: t('tabs.loyalty'),
-          tabBarIcon: ({ color, size, focused }) => (
-            <Ionicons name={focused ? 'star' : 'star-outline'} size={size} color={color} />
+          tabBarIcon: ({ color, focused }) => (
+            <TabBarIcon name="star" focused={focused} color={color} />
           ),
         }}
       />
@@ -136,10 +213,12 @@ export default function TabsLayout() {
         name="profile"
         options={{
           title: t('tabs.profile'),
-          tabBarLabel: t('tabs.profile'),
-          tabBarIcon: ({ color, size, focused }) => (
-            <Ionicons name={focused ? 'person' : 'person-outline'} size={size} color={color} />
-          ),
+          // Out of the bottom bar, into the header avatar on the four tabs
+          // above. The route stays reachable (router.push('/profile'), the
+          // `/profile` deep link) — only its tab button is gone. No header
+          // avatar here: it would link to the screen you are on.
+          href: null,
+          headerLeft: () => <ProfileBackButton />,
         }}
       />
       <Tabs.Screen
@@ -176,6 +255,30 @@ const styles = StyleSheet.create({
   logo: {
     height: 30,
     width: 124,
+  },
+  // Same metrics as the sub-stack back button: the wider web padding keeps the
+  // chevron off the viewport edge, hitSlop carries the 44pt target.
+  backButton: {
+    paddingHorizontal: Platform.OS === 'web' ? 12 : 4,
+    justifyContent: 'center',
+  },
+  backButtonPressed: {
+    opacity: 0.6,
+  },
+  iconPill: {
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+    borderRadius: borderRadius.pill,
+    backgroundColor: 'transparent',
+  },
+  iconPillFocused: {
+    // Beige at 14%: visible as a lit surface, still dark enough that the
+    // filled icon stays the brightest thing in the bar.
+    backgroundColor: 'rgba(213, 200, 173, 0.14)',
+  },
+  iconWrap: {
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   badge: {
     position: 'absolute',
