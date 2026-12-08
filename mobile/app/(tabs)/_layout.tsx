@@ -129,13 +129,22 @@ export default function TabsLayout() {
         tabBarInactiveTintColor: colors.textMuted,
         tabBarStyle: {
           backgroundColor: colors.surfaceLow,
-          // No hairline: the outline→filled icon swap plus tint carries the
-          // active state; the bar separates from content by elevation alone.
-          borderTopWidth: 0,
+          // Beige at 8%: just enough to draw the bar's top edge when a screen
+          // scrolls a light surface right up against it. Elevation alone left
+          // the boundary ambiguous on the darker screens.
+          borderTopWidth: 1,
+          borderTopColor: 'rgba(213, 200, 173, 0.08)',
           // Grow by the device's bottom inset so the bar sits above the
           // system gesture/navigation area instead of underneath it.
-          // Taller than the old 60 to fit the focus pill around the icon.
-          height: 64 + insets.bottom,
+          //
+          // 68 is the minimum that leaves the label its full line box.
+          // react-navigation gives the icon a FIXED 28pt slot (the focus pill
+          // overflows it, which is fine) and hands the label whatever is left,
+          // with overflow:hidden — so the budget is 28 (icon slot) + 14 (label
+          // lineHeight) + 10 (the tab item's own padding: 5) + 6 + 8 = 66.
+          // At 64 the label box was squeezed to 11pt and "Community" lost the
+          // descender on its y.
+          height: 68 + insets.bottom,
           paddingTop: 6,
           paddingBottom: 8 + insets.bottom,
         },
@@ -144,10 +153,14 @@ export default function TabsLayout() {
         // bar and its descenders (g, j, y) were clipped.
         tabBarAllowFontScaling: false,
         tabBarLabelStyle: {
+          // Oswald, same as every other label in the app. No fontWeight here:
+          // the weight is baked into the family (Oswald_500Medium) and RN Web
+          // will not synthesise one on a loaded font — asking for 600 next to
+          // a 500 file only risks a faux-bold or a fallback.
+          fontFamily: fonts.heading,
           fontSize: 11,
           lineHeight: 14,
-          fontWeight: '600',
-          letterSpacing: 0.3,
+          letterSpacing: 0.6,
         },
         headerStyle: { backgroundColor: colors.background },
         headerShadowVisible: false,
@@ -252,9 +265,14 @@ export default function TabsLayout() {
 }
 
 const styles = StyleSheet.create({
+  // The asset is 1022x606 (aspect 1.686), a pure-white wordmark on
+  // transparency. The old 30x124 box was far wider than that ratio, so
+  // resizeMode="contain" letterboxed the mark down to ~51pt wide with 73pt of
+  // dead space beside it — which is why it read as small. Box the logo at its
+  // true ratio so 36pt of height is 36pt of actual wordmark.
   logo: {
-    height: 30,
-    width: 124,
+    height: 36,
+    width: 61,
   },
   // Same metrics as the sub-stack back button: the wider web padding keeps the
   // chevron off the viewport edge, hitSlop carries the 44pt target.
@@ -267,7 +285,7 @@ const styles = StyleSheet.create({
   },
   iconPill: {
     paddingHorizontal: 16,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: borderRadius.pill,
     backgroundColor: 'transparent',
   },

@@ -23,8 +23,8 @@ export function HeaderProfileButton() {
       onPress={() => router.push('/profile')}
       accessibilityRole="button"
       accessibilityLabel={t('tabs.profile')}
-      // Padding (not margin) carries the 44pt tap target: the visible circle
-      // stays 34pt while the touchable is 50pt square.
+      // Padding (not margin) carries the tap target: the visible circle is
+      // 40pt while the touchable is 56pt square.
       style={({ pressed }) => [styles.touchable, pressed && styles.pressed]}
     >
       {initials ? (
@@ -36,7 +36,7 @@ export function HeaderProfileButton() {
           </Text>
         </View>
       ) : (
-        <Ionicons name="person-circle-outline" size={30} color={colors.primary} />
+        <Ionicons name="person-circle-outline" size={36} color={colors.primary} />
       )}
     </Pressable>
   );
@@ -53,9 +53,9 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   avatar: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: colors.surfaceHigh,
     borderWidth: 1,
     borderColor: 'rgba(213, 200, 173, 0.35)',
@@ -64,8 +64,8 @@ const styles = StyleSheet.create({
   },
   initials: {
     fontFamily: fonts.heading,
-    fontSize: 13,
-    lineHeight: 17,
+    fontSize: 15,
+    lineHeight: 19,
     letterSpacing: 0.8,
     color: colors.primary,
   },
