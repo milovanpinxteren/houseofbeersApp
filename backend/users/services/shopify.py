@@ -2,6 +2,7 @@ import json
 import logging
 import time
 import uuid
+from urllib.parse import quote
 import requests
 from typing import Optional
 from django.conf import settings
@@ -43,6 +44,10 @@ class ShopifyService:
         # docstring. Defaults False so callers that never call it (or call
         # it before get_app_only_products ever runs) see a safe value.
         self.presale_fetch_failed = False
+        # Side-channel flag set by find_customer_by_email() — see its
+        # docstring. Mirrors presale_fetch_failed: defaults False so callers
+        # that never call it see a safe value.
+        self.email_lookup_failed = False
 
     @property
     def headers(self) -> dict:
@@ -81,15 +86,41 @@ class ShopifyService:
     def find_customer_by_email(self, email: str) -> Optional[dict]:
         """
         Find a Shopify customer by email.
-        Returns customer data or None if not found.
+
+        Shopify's `email:` search query is a token/fuzzy search, not an exact
+        lookup — it can return customers whose email merely contains or is
+        similar to the search term (and previously the search term wasn't
+        even URL-encoded, so a `+` in an email broke the query outright).
+        Every candidate in the response is checked for a case-insensitive
+        EXACT match on the given email; the first (or only) result is never
+        taken on faith. Returns None when nothing matches exactly.
+
+        Sets self.email_lookup_failed (bool) as a side effect, mirroring
+        presale_fetch_failed on get_app_only_products: True when the Shopify
+        request itself failed (so link_customer_to_user can record
+        'api_error' instead of 'not_found'), False when Shopify answered at
+        all, even with zero or no-exact-match results.
         """
         logger.info(f"Searching for Shopify customer with email: {email}")
-        data = self._request('GET', f'customers/search.json?query=email:{email}')
-        if data and data.get('customers'):
-            customer = data['customers'][0]
-            logger.info(f"Found Shopify customer: ID={customer.get('id')}, email={customer.get('email')}")
-            return customer
-        logger.info(f"No Shopify customer found for email: {email}")
+        encoded_email = quote(email, safe='')
+        data = self._request(
+            'GET', f'customers/search.json?query=email:{encoded_email}'
+        )
+        self.email_lookup_failed = data is None
+        if not data:
+            logger.info(f"No Shopify customer found for email: {email}")
+            return None
+
+        target = email.casefold()
+        for customer in data.get('customers') or []:
+            if (customer.get('email') or '').casefold() == target:
+                logger.info(
+                    f"Found Shopify customer: ID={customer.get('id')}, "
+                    f"email={customer.get('email')}"
+                )
+                return customer
+
+        logger.info(f"No exact-match Shopify customer found for email: {email}")
         return None
 
     def get_customer(self, customer_id: str) -> Optional[dict]:
@@ -274,17 +305,52 @@ class ShopifyService:
         """
         Find and link a Shopify customer to a local user.
         Returns True if successfully linked.
+
+        Records the attempt on the user row regardless of outcome
+        (shopify_link_attempted_at) along with why it failed
+        (shopify_link_last_error): 'not_found', 'api_error', or
+        'duplicate:<other_user_id>' when another user already holds that
+        Shopify customer id. On success shopify_link_last_error is cleared.
+
+        Two production customer ids are each already shared by two users
+        (pre-existing data, not caused by this method) — until that is
+        cleaned up, shopify_customer_id has no uniqueness constraint, so this
+        duplicate check is the only thing stopping a THIRD user from being
+        linked to one of those ids, or a new duplicate pair from forming.
         """
         from users.models import User
 
         search_email = email or user.email
+        now = timezone.now()
         customer = self.find_customer_by_email(search_email)
 
         if customer:
-            user.shopify_customer_id = str(customer['id'])
-            user.shopify_linked_at = timezone.now()
-            user.save(update_fields=['shopify_customer_id', 'shopify_linked_at'])
-            logger.info(f"Linked user {user.email} to Shopify customer {customer['id']}")
+            customer_id = str(customer['id'])
+            other = User.objects.filter(
+                shopify_customer_id=customer_id
+            ).exclude(pk=user.pk).first()
+            if other:
+                logger.warning(
+                    f"Shopify customer {customer_id} is already linked to "
+                    f"user {other.id} ({other.email}); refusing to also "
+                    f"link user {user.id} ({user.email})"
+                )
+                user.shopify_link_attempted_at = now
+                user.shopify_link_last_error = f'duplicate:{other.id}'
+                user.save(update_fields=[
+                    'shopify_link_attempted_at', 'shopify_link_last_error',
+                ])
+                return False
+
+            user.shopify_customer_id = customer_id
+            user.shopify_linked_at = now
+            user.shopify_link_attempted_at = now
+            user.shopify_link_last_error = ''
+            user.save(update_fields=[
+                'shopify_customer_id', 'shopify_linked_at',
+                'shopify_link_attempted_at', 'shopify_link_last_error',
+            ])
+            logger.info(f"Linked user {user.email} to Shopify customer {customer_id}")
 
             # Points granted before this person joined (WhatsApp actions etc.)
             # are parked as pending service grants keyed on the Shopify
@@ -306,19 +372,26 @@ class ShopifyService:
                 )
             return True
 
+        user.shopify_link_attempted_at = now
+        user.shopify_link_last_error = (
+            'api_error' if self.email_lookup_failed else 'not_found'
+        )
+        user.save(update_fields=[
+            'shopify_link_attempted_at', 'shopify_link_last_error',
+        ])
         logger.info(f"No Shopify customer found for {search_email}")
         return False
 
     def sync_all_users(self) -> dict:
         """
-        Sync all users without a Shopify customer ID.
+        Sync all users without a Shopify customer ID (NULL or '').
         Returns stats about the sync.
         """
         from users.models import User
 
         stats = {'processed': 0, 'linked': 0, 'not_found': 0, 'errors': 0}
 
-        users_to_sync = User.objects.filter(shopify_customer_id__isnull=True)
+        users_to_sync = User.objects.unlinked_from_shopify()
 
         for user in users_to_sync:
             stats['processed'] += 1

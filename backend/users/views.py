@@ -80,6 +80,15 @@ class RegisterView(generics.CreateAPIView):
             shopify_linked = service.link_customer_to_user(user)
         except Exception as e:
             logger.error(f"Shopify linking failed for {user.email}: {e}")
+            # link_customer_to_user records attempted_at/last_error itself on
+            # every path it reaches; this covers the case where the failure
+            # happened before it got that far (e.g. ShopifyService() itself
+            # raising), so the user row still shows a link was tried.
+            user.shopify_link_attempted_at = timezone.now()
+            user.shopify_link_last_error = 'api_error'
+            user.save(update_fields=[
+                'shopify_link_attempted_at', 'shopify_link_last_error',
+            ])
 
         # Email-keyed pending grants must be claimable even when no Shopify
         # customer was found (the link path above only claims after a link).
@@ -240,6 +249,14 @@ class UserSyncShopifyView(APIView):
             })
         except Exception as e:
             logger.error(f"Manual Shopify sync failed: {e}")
+            # As in RegisterView: resync_user/link_customer_to_user record
+            # their own attempted_at/last_error, but only if they got far
+            # enough to run — this covers a failure before that point.
+            request.user.shopify_link_attempted_at = timezone.now()
+            request.user.shopify_link_last_error = 'api_error'
+            request.user.save(update_fields=[
+                'shopify_link_attempted_at', 'shopify_link_last_error',
+            ])
             return Response(
                 {'error': 'Sync failed'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR

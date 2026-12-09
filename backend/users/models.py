@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.contrib.auth.models import AbstractUser
 from django.contrib.auth.models import UserManager as DjangoUserManager
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 # last_active_at is written at most once per this window per user, so a chatty
@@ -31,6 +32,19 @@ class UserManager(DjangoUserManager):
                 return matches[0]
             raise
 
+    def unlinked_from_shopify(self):
+        """
+        Users with no Shopify customer id.
+
+        Both NULL and '' count as unlinked — sync_all_users used to filter
+        on __isnull only, which silently skipped every row where linking had
+        been tried and left an empty string instead of NULL (210 of the
+        production unlinked rows were like this). This is the one place that
+        definition lives; the admin filter and the nightly relink task both
+        use it via `User.UNLINKED_SHOPIFY_Q` to stay in sync with it.
+        """
+        return self.filter(self.model.UNLINKED_SHOPIFY_Q)
+
 
 class User(AbstractUser):
     """Custom user model with Shopify integration."""
@@ -38,6 +52,25 @@ class User(AbstractUser):
     email = models.EmailField(unique=True)
     shopify_customer_id = models.CharField(max_length=255, blank=True, null=True)
     shopify_linked_at = models.DateTimeField(blank=True, null=True)
+    shopify_link_attempted_at = models.DateTimeField(
+        blank=True,
+        null=True,
+        help_text="Last time a Shopify link attempt was made for this user, "
+                  "successful or not."
+    )
+    shopify_link_last_error = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        help_text="Outcome of the last Shopify link attempt when it did not "
+                  "link: 'not_found', 'api_error', or 'duplicate:<user_id>'. "
+                  "Empty when the last attempt succeeded or none was made."
+    )
+
+    # Shared definition of "unlinked" (NULL or '' shopify_customer_id), so the
+    # manager method, the admin list filter and the nightly relink task all
+    # agree on the same set of rows.
+    UNLINKED_SHOPIFY_Q = Q(shopify_customer_id__isnull=True) | Q(shopify_customer_id='')
 
     # Birthday rewards. Validated 18+ wherever it is set (see users.validators).
     birthdate = models.DateField(

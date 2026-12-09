@@ -261,6 +261,17 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'loyalty.tasks.refresh_campaign_snapshots',
         'schedule': crontab(hour=3, minute=30),
     },
+    # Retries the Shopify customer lookup for every still-unlinked user.
+    # Backstop for the find_customer_by_email bugs fixed 2026-12-09
+    # (unencoded '+' emails, first-result-wins instead of exact match) —
+    # existing unlinked rows need a retry, not just new signups. After the
+    # 3:30 snapshot refresh, before the hourly :05/:10/:20 slots; checked
+    # against every crontab() entry in this schedule for a collision, none
+    # at hour=3 minute=45.
+    'relink-unlinked-users': {
+        'task': 'users.tasks.relink_unlinked_users',
+        'schedule': crontab(hour=3, minute=45),
+    },
     # Runs hourly but only acts at BirthdayRewardConfig.send_hour, so the
     # send hour is admin-tunable without touching this schedule. Also catches
     # up on birthdays missed while the worker was down.

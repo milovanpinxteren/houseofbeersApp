@@ -645,6 +645,272 @@ class ShopifySetCombinesWithTests(APITestCase):
         self.assertEqual(result, 'failed')
 
 
+class FindCustomerByEmailTests(APITestCase):
+    """
+    find_customer_by_email must URL-encode the query and never trust the
+    first search result blindly - Shopify's `email:` search is a fuzzy/token
+    match, not an exact lookup.
+    """
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def test_exact_match_is_accepted(self):
+        service = self._service()
+        with patch.object(service, '_request', return_value={
+            'customers': [{'id': 123, 'email': 'Jan@Example.com'}]
+        }):
+            customer = service.find_customer_by_email('jan@example.com')
+
+        self.assertEqual(customer['id'], 123)
+        self.assertFalse(service.email_lookup_failed)
+
+    def test_fuzzy_hit_with_no_exact_match_is_rejected(self):
+        """Shopify can return a similar-but-different email; must not be taken."""
+        service = self._service()
+        with patch.object(service, '_request', return_value={
+            'customers': [{'id': 999, 'email': 'jan.smid@example.com'}]
+        }):
+            customer = service.find_customer_by_email('jan@example.com')
+
+        self.assertIsNone(customer)
+        self.assertFalse(service.email_lookup_failed)
+
+    def test_exact_match_is_picked_out_of_several_fuzzy_results(self):
+        service = self._service()
+        with patch.object(service, '_request', return_value={
+            'customers': [
+                {'id': 1, 'email': 'jan.smid@example.com'},
+                {'id': 2, 'email': 'jan@example.com'},
+                {'id': 3, 'email': 'jansen@example.com'},
+            ]
+        }):
+            customer = service.find_customer_by_email('jan@example.com')
+
+        self.assertEqual(customer['id'], 2)
+
+    def test_plus_tagged_email_is_url_encoded_in_the_query(self):
+        """A `+` in the search query used to be sent raw, breaking the lookup."""
+        service = self._service()
+        with patch.object(service, '_request', return_value=None) as mock_request:
+            service.find_customer_by_email('jan+newsletter@example.com')
+
+        _method, endpoint = mock_request.call_args.args
+        self.assertIn('jan%2Bnewsletter%40example.com', endpoint)
+        self.assertNotIn('jan+newsletter@example.com', endpoint)
+
+    def test_shopify_failure_sets_email_lookup_failed(self):
+        """_request returning None (API/network failure) must be distinguishable
+        from a successful search with zero results."""
+        service = self._service()
+        with patch.object(service, '_request', return_value=None):
+            customer = service.find_customer_by_email('jan@example.com')
+
+        self.assertIsNone(customer)
+        self.assertTrue(service.email_lookup_failed)
+
+    def test_no_customers_in_response_is_not_an_api_failure(self):
+        service = self._service()
+        with patch.object(service, '_request', return_value={'customers': []}):
+            customer = service.find_customer_by_email('jan@example.com')
+
+        self.assertIsNone(customer)
+        self.assertFalse(service.email_lookup_failed)
+
+
+class UnlinkedFromShopifyTests(APITestCase):
+    """
+    NULL and '' must both count as unlinked - sync_all_users used to filter
+    on __isnull only and silently skip every '' row.
+    """
+
+    def test_null_and_empty_string_are_both_unlinked(self):
+        null_user = User.objects.create_user(
+            username='nulluser', email='null@example.com', password='pw12345!'
+        )
+        null_user.shopify_customer_id = None
+        null_user.save(update_fields=['shopify_customer_id'])
+
+        empty_user = User.objects.create_user(
+            username='emptyuser', email='empty@example.com', password='pw12345!'
+        )
+        empty_user.shopify_customer_id = ''
+        empty_user.save(update_fields=['shopify_customer_id'])
+
+        linked_user = User.objects.create_user(
+            username='linkeduser', email='linked@example.com', password='pw12345!',
+            shopify_customer_id='555',
+        )
+
+        unlinked_ids = set(
+            User.objects.unlinked_from_shopify().values_list('id', flat=True)
+        )
+
+        self.assertIn(null_user.id, unlinked_ids)
+        self.assertIn(empty_user.id, unlinked_ids)
+        self.assertNotIn(linked_user.id, unlinked_ids)
+
+
+class LinkCustomerDuplicateGuardTests(APITestCase):
+    """
+    Two production Shopify customer ids are already each shared by two
+    users; the guard must stop a third from forming, and must not create any
+    new duplicate pair either.
+    """
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def test_refuses_to_link_a_customer_id_another_user_already_holds(self):
+        holder = User.objects.create_user(
+            username='holder', email='holder@example.com', password='pw12345!',
+            shopify_customer_id='42',
+        )
+        challenger = User.objects.create_user(
+            username='challenger', email='challenger@example.com', password='pw12345!'
+        )
+
+        service = self._service()
+        with patch.object(
+            service, 'find_customer_by_email',
+            return_value={'id': 42, 'email': 'challenger@example.com'},
+        ):
+            linked = service.link_customer_to_user(challenger)
+
+        self.assertFalse(linked)
+        challenger.refresh_from_db()
+        # Still unlinked (whatever it was before - NULL here) - the point is
+        # it was never overwritten with the contested customer id.
+        self.assertFalse(challenger.shopify_customer_id)
+        self.assertEqual(
+            challenger.shopify_link_last_error, f'duplicate:{holder.id}'
+        )
+        self.assertIsNotNone(challenger.shopify_link_attempted_at)
+
+        # The holder's own link must be untouched.
+        holder.refresh_from_db()
+        self.assertEqual(holder.shopify_customer_id, '42')
+
+    def test_linking_the_same_user_again_is_not_treated_as_a_duplicate(self):
+        """Re-syncing a user already linked to that same customer must still work."""
+        user = User.objects.create_user(
+            username='resync', email='resync@example.com', password='pw12345!',
+            shopify_customer_id='42',
+        )
+
+        service = self._service()
+        with patch.object(
+            service, 'find_customer_by_email',
+            return_value={'id': 42, 'email': 'resync@example.com'},
+        ):
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, '')
+
+
+class LinkCustomerBookkeepingTests(APITestCase):
+    """shopify_link_attempted_at / shopify_link_last_error on every outcome."""
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def test_success_clears_the_error_and_stamps_attempted_at(self):
+        user = User.objects.create_user(
+            username='success', email='success@example.com', password='pw12345!'
+        )
+        service = self._service()
+        with patch.object(
+            service, 'find_customer_by_email',
+            return_value={'id': 7, 'email': 'success@example.com'},
+        ):
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, '')
+        self.assertIsNotNone(user.shopify_link_attempted_at)
+        self.assertIsNotNone(user.shopify_linked_at)
+
+    def test_not_found_is_recorded(self):
+        user = User.objects.create_user(
+            username='notfound', email='notfound@example.com', password='pw12345!'
+        )
+        service = self._service()
+        service.email_lookup_failed = False
+        with patch.object(service, 'find_customer_by_email', return_value=None):
+            linked = service.link_customer_to_user(user)
+
+        self.assertFalse(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, 'not_found')
+        self.assertIsNotNone(user.shopify_link_attempted_at)
+
+    def test_api_error_is_distinguished_from_not_found(self):
+        """find_customer_by_email failing to reach Shopify is a different
+        outcome than Shopify answering with no exact match."""
+        user = User.objects.create_user(
+            username='apierror', email='apierror@example.com', password='pw12345!'
+        )
+        service = self._service()
+
+        def fake_lookup(email):
+            service.email_lookup_failed = True
+            return None
+
+        with patch.object(service, 'find_customer_by_email', side_effect=fake_lookup):
+            linked = service.link_customer_to_user(user)
+
+        self.assertFalse(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, 'api_error')
+
+
+class RelinkUnlinkedUsersTaskTests(APITestCase):
+    """The nightly sweep's summary counters."""
+
+    def test_summary_counts_linked_not_found_and_errors(self):
+        from users.tasks import relink_unlinked_users
+
+        linked_target = User.objects.create_user(
+            username='willlink', email='willlink@example.com', password='pw12345!'
+        )
+        User.objects.create_user(
+            username='stays', email='stays@example.com', password='pw12345!'
+        )
+        errors_user = User.objects.create_user(
+            username='breaks', email='breaks@example.com', password='pw12345!'
+        )
+        # Already linked: must not be touched by the sweep at all.
+        User.objects.create_user(
+            username='alreadylinked', email='alreadylinked@example.com',
+            password='pw12345!', shopify_customer_id='900',
+        )
+
+        def fake_link(user, email=None):
+            if user.id == linked_target.id:
+                return True
+            if user.id == errors_user.id:
+                raise RuntimeError('Shopify down')
+            return False
+
+        with patch('users.services.ShopifyService') as mock_service_cls, \
+             patch('users.tasks.time.sleep') as mock_sleep:
+            mock_service_cls.return_value.link_customer_to_user.side_effect = fake_link
+            stats = relink_unlinked_users()
+
+        self.assertEqual(stats['attempted'], 3)
+        self.assertEqual(stats['linked'], 1)
+        self.assertEqual(stats['not_found'], 1)
+        self.assertEqual(stats['errors'], 1)
+        # Staggered: slept between attempts, not before the first one.
+        self.assertEqual(mock_sleep.call_count, 2)
+
+
 class AdminActionTests(APITestCase):
     """
     The admin test-send and force-gift actions.
@@ -747,6 +1013,78 @@ class AdminActionTests(APITestCase):
             self.request, User.objects.filter(pk=self.user.pk)
         )
         self.assertIn('Shopify down', ' '.join(self.messages))
+
+    @patch('users.services.ShopifyService')
+    def test_relink_shopify_action_reports_the_three_outcomes(self, mock_service_cls):
+        linked_user = self.user  # already has a birthdate, otherwise irrelevant here
+        not_found_user = User.objects.create_user(
+            username='notfound2', email='notfound2@example.com', password='pw12345!'
+        )
+        error_user = User.objects.create_user(
+            username='error2', email='error2@example.com', password='pw12345!'
+        )
+
+        def fake_link(user, email=None):
+            if user.id == linked_user.id:
+                return True
+            if user.id == error_user.id:
+                raise RuntimeError('Shopify down')
+            user.shopify_link_last_error = 'not_found'
+            return False
+
+        mock_service_cls.return_value.link_customer_to_user.side_effect = fake_link
+
+        self.admin.relink_shopify(
+            self.request,
+            User.objects.filter(pk__in=[linked_user.pk, not_found_user.pk, error_user.pk]),
+        )
+
+        self.assertIn('1 gekoppeld, 1 niet gevonden, 1 fouten.', self.messages)
+
+
+class ShopifyLinkFilterTests(APITestCase):
+    """The admin queue filter's three buckets."""
+
+    def setUp(self):
+        self.linked = User.objects.create_user(
+            username='filterlinked', email='filterlinked@example.com',
+            password='pw12345!', shopify_customer_id='1',
+        )
+        self.never_tried = User.objects.create_user(
+            username='filternevertried', email='filternevertried@example.com',
+            password='pw12345!',
+        )
+        self.has_error = User.objects.create_user(
+            username='filtererror', email='filtererror@example.com',
+            password='pw12345!',
+        )
+        self.has_error.shopify_link_last_error = 'not_found'
+        self.has_error.save(update_fields=['shopify_link_last_error'])
+
+    def _filtered(self, value):
+        from users.admin import ShopifyLinkFilter
+
+        f = ShopifyLinkFilter.__new__(ShopifyLinkFilter)
+        f.used_parameters = {ShopifyLinkFilter.parameter_name: value} if value else {}
+        return set(f.queryset(None, User.objects.all()).values_list('id', flat=True))
+
+    def test_linked_bucket(self):
+        ids = self._filtered('linked')
+        self.assertIn(self.linked.id, ids)
+        self.assertNotIn(self.never_tried.id, ids)
+        self.assertNotIn(self.has_error.id, ids)
+
+    def test_unlinked_bucket_excludes_recorded_errors(self):
+        ids = self._filtered('unlinked')
+        self.assertIn(self.never_tried.id, ids)
+        self.assertNotIn(self.linked.id, ids)
+        self.assertNotIn(self.has_error.id, ids)
+
+    def test_error_bucket_is_unlinked_with_a_recorded_error(self):
+        ids = self._filtered('error')
+        self.assertIn(self.has_error.id, ids)
+        self.assertNotIn(self.never_tried.id, ids)
+        self.assertNotIn(self.linked.id, ids)
 
 
 class SignupCodeTests(APITestCase):

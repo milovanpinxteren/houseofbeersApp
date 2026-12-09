@@ -1,3 +1,5 @@
+import logging
+
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils import timezone
@@ -5,21 +7,69 @@ from django.utils.html import format_html
 
 from .models import SignupCode, User
 
+logger = logging.getLogger(__name__)
+
+
+class ShopifyLinkFilter(admin.SimpleListFilter):
+    """
+    "Gekoppeld" / "Ongekoppeld" / "Fout bij koppelen", built on the same
+    User.UNLINKED_SHOPIFY_Q the manager method and the relink task use (NULL
+    and '' both count as unlinked), plus shopify_link_last_error to split
+    the unlinked set: never-successfully-linked-and-never-tried-or-cleared
+    versus a recorded failure (not_found / api_error / duplicate:<id>) worth
+    queuing for "Koppel opnieuw met Shopify".
+    """
+    title = 'Shopify-koppeling'
+    parameter_name = 'shopify_link'
+
+    def lookups(self, request, model_admin):
+        return (
+            ('linked', 'Gekoppeld'),
+            ('unlinked', 'Ongekoppeld'),
+            ('error', 'Fout bij koppelen'),
+        )
+
+    def queryset(self, request, queryset):
+        value = self.value()
+        if value == 'linked':
+            return queryset.exclude(User.UNLINKED_SHOPIFY_Q)
+        if value == 'unlinked':
+            return queryset.filter(
+                User.UNLINKED_SHOPIFY_Q, shopify_link_last_error=''
+            )
+        if value == 'error':
+            return queryset.filter(User.UNLINKED_SHOPIFY_Q).exclude(
+                shopify_link_last_error=''
+            )
+        return queryset
+
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
     list_display = ['email', 'first_name', 'last_name', 'shopify_customer_id',
-                    'birthdate', 'signup_code', 'last_active_at', 'is_active']
-    list_filter = BaseUserAdmin.list_filter + ('last_active_at', 'signup_code')
+                    'birthdate', 'signup_code', 'last_active_at', 'is_active',
+                    'shopify_link_last_error']
+    list_filter = BaseUserAdmin.list_filter + (
+        'last_active_at', 'signup_code', ShopifyLinkFilter,
+    )
     search_fields = ['email', 'first_name', 'last_name', 'shopify_customer_id',
                      'signup_code_raw']
     ordering = ['-date_joined']
     readonly_fields = ['birthdate_set_at', 'last_active_at', 'signup_code_raw',
-                       'welcome_bonus_awarded_at']
-    actions = ['send_test_notification', 'issue_birthday_gift_now']
+                       'welcome_bonus_awarded_at', 'shopify_link_attempted_at',
+                       'shopify_link_last_error']
+    actions = ['send_test_notification', 'issue_birthday_gift_now',
+               'relink_shopify']
 
     fieldsets = BaseUserAdmin.fieldsets + (
-        ('Shopify', {'fields': ('shopify_customer_id', 'shopify_linked_at')}),
+        ('Shopify', {
+            'fields': ('shopify_customer_id', 'shopify_linked_at',
+                       'shopify_link_attempted_at', 'shopify_link_last_error'),
+            'description': '"Laatste koppelpoging" en "laatste fout" worden '
+                           'bijgehouden bij elke koppelpoging (registratie, '
+                           'syncknop in de app, of de nachtelijke heractie-'
+                           'taak), ook als die niet lukte.',
+        }),
         ('Birthday', {
             'fields': ('birthdate', 'birthdate_set_at'),
             'description': 'Editing the birthdate here bypasses the in-app lock, '
@@ -78,6 +128,35 @@ class UserAdmin(BaseUserAdmin):
         # Report per channel rather than a bare "sent": push=skipped is the
         # usual reason for silence, and it means no reachable device.
         self.message_user(request, ' | '.join(results))
+
+    @admin.action(description='Koppel opnieuw met Shopify')
+    def relink_shopify(self, request, queryset):
+        """
+        Retry the Shopify link for the selected users right now, through the
+        same link_customer_to_user() the registration flow, the app's sync
+        button and the nightly relink task use — so this is a manual trigger
+        for the real path, not a separate admin-only lookup.
+        """
+        from users.services import ShopifyService
+
+        service = ShopifyService()
+        linked, not_found, errors = 0, 0, 0
+        for user in queryset:
+            try:
+                if service.link_customer_to_user(user):
+                    linked += 1
+                elif user.shopify_link_last_error == 'not_found':
+                    not_found += 1
+                else:
+                    errors += 1
+            except Exception as e:
+                logger.error(f"Admin relink failed for {user.email}: {e}")
+                errors += 1
+
+        self.message_user(
+            request,
+            f"{linked} gekoppeld, {not_found} niet gevonden, {errors} fouten."
+        )
 
     @admin.action(description='Issue birthday gift now (ignores date and send hour)')
     def issue_birthday_gift_now(self, request, queryset):
