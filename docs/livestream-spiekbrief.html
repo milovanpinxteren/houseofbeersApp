@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<title>Livestream-avond: spiekbrief</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+    color: #1a1a1a;
+    background: #ffffff;
+    margin: 0;
+    padding: 18px 22px;
+    max-width: 780px;
+  }
+  h1 {
+    font-size: 19px;
+    margin: 0 0 2px;
+    border-bottom: 3px solid #1a1a1a;
+    padding-bottom: 6px;
+  }
+  .subtitle {
+    font-size: 11px;
+    color: #555;
+    margin: 0 0 14px;
+  }
+  .columns {
+    display: flex;
+    gap: 14px;
+  }
+  .col {
+    flex: 1;
+    min-width: 0;
+  }
+  .block {
+    border: 2px solid #1a1a1a;
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+  .block h2 {
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin: 0 0 8px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid #ccc;
+  }
+  .block.vooraf h2 { color: #0d47a1; border-color: #0d47a1; }
+  .block.tijdens h2 { color: #2e7d32; border-color: #2e7d32; }
+  .block.na h2 { color: #b71c1c; border-color: #b71c1c; }
+  ul.check {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  ul.check li {
+    padding: 2px 0 2px 22px;
+    position: relative;
+  }
+  ul.check li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 3px;
+    width: 13px;
+    height: 13px;
+    border: 1.5px solid #1a1a1a;
+    border-radius: 2px;
+  }
+  .btn {
+    font-weight: 700;
+    background: #eee;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 11px;
+  }
+  .kader {
+    border: 2px dashed #b71c1c;
+    border-radius: 6px;
+    padding: 10px 14px;
+    margin-top: 4px;
+    background: #fff6f6;
+  }
+  .kader h2 {
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #b71c1c;
+    margin: 0 0 8px;
+  }
+  .kader ol {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+  .kader li { margin-bottom: 6px; }
+  .pad {
+    font-size: 10px;
+    color: #777;
+    margin-top: 14px;
+    text-align: center;
+  }
+  code {
+    background: #eee;
+    padding: 0 3px;
+    border-radius: 3px;
+    font-size: 10.5px;
+  }
+
+  @media print {
+    @page { size: A4; margin: 12mm; }
+    body { padding: 0; max-width: none; }
+    .block, .kader { break-inside: avoid; }
+  }
+
+  @media (prefers-color-scheme: dark) {
+    body { background: #111; color: #eee; }
+    .block { border-color: #eee; }
+    .block h2 { border-color: #444; }
+    ul.check li::before { border-color: #eee; }
+    .btn { background: #333; color: #eee; }
+    .kader { background: #2a1414; border-color: #ff6b6b; }
+    code { background: #333; color: #eee; }
+  }
+</style>
+</head>
+<body>
+
+<h1>Livestream-avond: spiekbrief</h1>
+<p class="subtitle">
+  Regie-pagina: <code>/admin/events/event/&lt;id&gt;/regie/</code> &middot;
+  bereikbaar via de knop <span class="btn">Regie</span> op de Events-lijst.
+  Admin-chrome (knoppen, dropdowns) is Engels, de regie-pagina zelf is
+  Nederlands.
+</p>
+
+<div class="columns">
+  <div class="col">
+    <div class="block vooraf">
+      <h2>Vooraf</h2>
+      <ul class="check">
+        <li>Event aangemaakt (<span class="btn">Add event</span>), Event
+          type en Scheduled at correct</li>
+        <li>YouTube-URL ingevuld</li>
+        <li>Loterijen toegevoegd: Fulfillment type past bij Points
+          award/Winner price</li>
+        <li>Veilingitems toegevoegd met Starting price</li>
+        <li>Presentator/personeel in Excluded users gezet</li>
+        <li>YouTube-stream gestart (los van dit systeem)</li>
+        <li>Op regie-pagina: <span class="btn">Zet live</span> geklikt</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="block tijdens">
+      <h2>Tijdens</h2>
+      <ul class="check">
+        <li>Trekking <b>1 min vooraf</b> aankondigen (90s-regel)</li>
+        <li>Teller &ldquo;trekbaar&rdquo; checken voor je trekt</li>
+        <li><span class="btn">Trek 1</span> / <span class="btn">Trek
+          alle</span> / <span class="btn">Trek nu</span></li>
+        <li>Veiling: <span class="btn">Activeer</span> &eacute;&eacute;n
+          item per keer</li>
+        <li>Leden bieden zelf in de app (hele euro&rsquo;s)</li>
+        <li><span class="btn">Sluit veiling</span> kiest zelf de hoogste
+          bieder</li>
+        <li>Lid uitsluiten: zoekveld onder &ldquo;Uitgesloten van
+          loting&rdquo;</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="block na">
+      <h2>Na afloop</h2>
+      <ul class="check">
+        <li><span class="btn">Beëindig event</span> klikken</li>
+        <li>Punten-prijzen: al automatisch uitgekeerd, niets te doen</li>
+        <li>Shopify-prijzen: <span class="btn">Maak Shopify-product</span>
+          &rarr; <span class="btn">Voeg toe aan bestelling</span> &rarr;
+          evt. <span class="btn">Stuur factuur</span></li>
+        <li>Per winnaar: <span class="btn">markeer afgehandeld</span> zodra
+          echt overhandigd</li>
+        <li>Export: Events-lijst &rarr; actie &ldquo;Export ALL raffle
+          winners&hellip;&rdquo; of Auction items &rarr; &ldquo;Export
+          selected items as CSV&rdquo;</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="kader">
+  <h2>Valkuilen</h2>
+  <ol>
+    <li><b>90-secondenregel.</b> Kondig elke trekking ongeveer 1 minuut
+      vooraf aan. Een telefoon op slot stopt met pollen: na 90 seconden
+      stilte doet dat scherm niet meer mee, ook al kijkt iemand nog gewoon.</li>
+    <li><b>Geen Shopify-koppeling blokkeert de afhandeling.</b> Foutmelding
+      bij &ldquo;Voeg toe aan bestelling&rdquo;? Laat de winnaar in de app op
+      &ldquo;Sync Shopify&rdquo; tikken, of koppel het account handmatig via
+      de link in de foutmelding.</li>
+    <li><b>Puntenprijs wordt direct uitgekeerd bij het trekken zelf</b>, niet
+      pas bij &ldquo;markeer afgehandeld&rdquo;. Op de Afhandeling-sectie
+      zie je dan alleen een groen vinkje.</li>
+    <li><b>&ldquo;Livestream-loterij&rdquo; &ne; campagneloterij.</b> Dit is
+      een ander systeem dan de loterij in Campaign Studio. Winnaars en
+      instellingen delen niets.</li>
+    <li><b>Trekking meldt &ldquo;geen kijkers in de afgelopen 90s&rdquo;?</b>
+      De loterij blijft open, later opnieuw proberen. Check eerst de
+      &ldquo;trekbaar&rdquo;-teller: staat die op 0 terwijl &ldquo;Kijkers
+      nu&rdquo; hoger is, dan zijn alle kijkers uitgesloten of eerdere
+      winnaars, niet afwezig.</li>
+    <li><b>Status staat in het Engels.</b> &ldquo;Scheduled&rdquo;,
+      &ldquo;Live&rdquo;, &ldquo;Ended&rdquo; zijn geen vertaalfout.</li>
+    <li><b>Verkeerde winnaar getrokken?</b> Events &rarr; Raffles &rarr;
+      actie &ldquo;Reset ALL winners for selected raffles&rsquo;
+      events&rdquo;. Dit wist winnaars van het hele event, niet alleen die
+      loterij.</li>
+  </ol>
+</div>
+
+<p class="pad">
+  Volledige handleiding: docs/livestream-guide.md &middot; afgedrukt vanaf
+  docs/livestream-spiekbrief.html
+</p>
+
+</body>
+</html>

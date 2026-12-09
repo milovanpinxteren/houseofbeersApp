@@ -222,6 +222,11 @@ Features:
   - Deployment commands
   - Troubleshooting guide
   - Implementation details
+- **[docs/livestream-guide.md](./docs/livestream-guide.md)** - Operator guide
+  (Dutch) for running a livestream evening: regie page, raffles, auctions,
+  prize fulfillment. Print-ready cheat sheet:
+  [docs/livestream-spiekbrief.html](./docs/livestream-spiekbrief.html) /
+  [.pdf](./docs/livestream-spiekbrief.pdf).
 
 ## License
 

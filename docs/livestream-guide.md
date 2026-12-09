@@ -1,259 +1,279 @@
-# Livestream, Raffles & Auctions - User Guide
+# Livestream-avond draaien: handleiding voor de regie-pagina
 
-This guide explains how to set up and run a livestream event with raffles and/or auctions using the House of Beers admin panel.
+Deze handleiding is voor degene die een livestream-avond alleen draait:
+loterijen trekken, een veiling leiden en achteraf de prijzen afhandelen.
+Alles gebeurt via de Django admin op `https://appadmin.houseofbeers.nl/admin/`.
 
----
+**Belangrijk om te weten voordat je begint:** de admin-interface zelf
+(knoppen als "Add event", "Save", kolomkoppen, dropdown-opties) staat in het
+Engels. Alleen de regie-pagina zelf, de hulpteksten onder de invoervelden en
+de fieldset-koppen (Basis, Status, Loting, Intern) zijn in het Nederlands
+vertaald. Deze handleiding is in het Nederlands geschreven, maar benoemt
+steeds het exacte Engelse schermlabel zodat je weet waar je op moet klikken.
 
-## What You Need
-
-- Access to the admin panel: https://appadmin.houseofbeers.nl/admin/
-- A YouTube livestream link (you start the stream on YouTube separately)
-- Your admin login credentials
-
----
-
-## Quick Overview
-
-| Feature | What it does |
-|---------|-------------|
-| **Livestream** | Embeds your YouTube stream in the app with live chat |
-| **Raffle** | Randomly picks winners from people watching the stream |
-| **Auction** | Shows items one-by-one; you manually set the winner and final price |
-
-Everything is managed from the admin panel while the stream is running. The app updates automatically for viewers.
+De regie-pagina (`/admin/events/event/<id>/regie/`) is sinds de laatste
+update de enige plek waar je tijdens de avond iets doet: event live zetten,
+loterijen trekken, veiling draaien, leden uitsluiten en prijzen afhandelen.
+Je komt er via de knop **Regie** op de Events-lijst in de admin.
 
 ---
 
-## Step 1: Create the Event
+## Voorbereiding (dagen vooraf)
 
-1. Go to **Admin Panel** > **Events** > **Events**
-2. Click **"Add Event"** (top right)
-3. Fill in the fields:
+1. Ga naar **Admin** → **Events** → **Events** en klik rechtsboven op
+   **Add event**.
+2. Het formulier heeft vier secties (fieldsets):
+   - **Basis**: Title, Description, Event type, Scheduled at, Youtube url,
+     Image url.
+     - **Event type** is een Engelse dropdown: Livestream, Auction, Tasting,
+       Release Review, Sale. Dit bepaalt alleen hoe de kaart in de app
+       getoond wordt, niet wat je op de regie-pagina kunt doen: loterijen en
+       veiling werken altijd, ongeacht het gekozen type.
+     - **Scheduled at** is puur informatief voor de app-kaart. Het event gaat
+       niet automatisch live op dat tijdstip, dat doe je straks zelf met een
+       knop.
+   - **Status**: laat dit op **Scheduled** staan. De hulptekst onder dit veld
+     zegt het met zoveel woorden: normaal wissel je status via de knoppen op
+     de regie-pagina, niet hier.
+   - **Loting**: hier staat **Exclude past winners** (aangevinkt =
+     standaard, iemand die al eens gewonnen heeft in dit event kan niet
+     nog eens winnen) en **Excluded users** (leden die nooit kunnen winnen,
+     bijvoorbeeld de presentator zelf, maar die wel als kijker meetellen).
+   - **Intern**: technische velden, nooit aanraken.
+3. Voeg daarna loterijen en veilingitems toe. Dat kan nu op twee plekken:
+   - **Inline op dit formulier**, onder **Raffles** en **Auction items**
+     ("Add another Raffle" / "Add another Auction item"). Handig als je
+     alles in één keer wilt invoeren voordat de avond begint.
+   - **Op de regie-pagina zelf**, via "+ Nieuwe loterij" of "+ Nieuw
+     veilingitem". Handig als je tijdens de avond nog iets wilt toevoegen.
+4. Bij een loterij vul je in: **Prize name**, **Num winners**, **Winner
+   policy**, **Points award** en **Fulfillment type**, plus eventueel
+   **Winner price**. Let op de koppeling tussen deze drie velden, de
+   admin blokkeert een foute combinatie bij het opslaan:
+   - **Fulfillment type = "Loyalty points"** vereist een **Points award**
+     groter dan 0.
+     - **Fulfillment type = "Shopify product on order"** vereist een
+     ingevulde **Winner price** (0 mag, voor een gratis prijs, maar leeg
+     laten mag niet).
+   - **Fulfillment type = "Manual (WhatsApp/pickup)"** gebruikt geen van
+     beide velden: laat Points award op 0 en Winner price leeg.
+   - Deze drie opties ("Manual (WhatsApp/pickup)", "Shopify product on
+     order", "Loyalty points") staan zelf ook in het Engels in de dropdown.
+5. Bij een veilingitem vul je in: Title, Brewery, Size, Image url, Starting
+   price en Min increment (de minimale verhoging per nieuw bod, in euro's).
+6. Veilingitems kunnen ook van buitenaf binnenkomen: het WhatsApp-systeem kan
+   een item rechtstreeks naar een geplande of live event pushen via de knop
+   "Push naar app" bij een beer-announcement. Zo'n item komt gewoon in de
+   lijst op de regie-pagina terecht, je hoeft het niet zelf aan te maken.
+7. Klik op **Save**.
 
-| Field | What to enter |
-|-------|--------------|
-| **Title** | Name of your event (e.g., "Friday Night Beer Tasting") |
-| **Description** | Short description shown to users |
-| **Event type** | Choose: `livestream` (for raffles) or `auction` (for auctions) |
-| **Scheduled at** | Date and time the event starts |
-| **YouTube URL** | Your YouTube stream link (e.g., `https://youtube.com/live/abc123`) |
-| **Image URL** | Optional event cover image URL |
-| **Status** | Leave as **Scheduled** for now |
-
-### Adding Raffles (optional)
-
-Scroll down to the **Raffles** section at the bottom of the event form:
-
-1. Click **"Add another Raffle"**
-2. Fill in:
-   - **Prize name**: What the winner gets (e.g., "6-pack IPA Gift Box")
-   - **Num winners**: How many winners to draw (e.g., 1)
-3. Repeat for each prize you want to raffle
-4. Leave **Status** as `Pending` — you'll draw winners later during the stream
-
-### Adding Auction Items (optional)
-
-Scroll down to the **Auction items** section at the bottom of the event form:
-
-1. Click **"Add another Auction item"**
-2. Fill in:
-   - **Title**: Item name (e.g., "Rare Barrel-Aged Stout 2019")
-   - **Image URL**: Photo of the item (optional)
-   - **Starting price**: Minimum bid price in euros
-3. Repeat for each item
-4. Leave **Status** as `Pending` — you'll activate items one-by-one during the stream
-
-5. Click **Save**
-
----
-
-## Step 2: Go Live
-
-When you're ready to start:
-
-1. **Start your YouTube livestream** first (via YouTube Studio or your streaming software)
-2. Go to **Admin Panel** > **Events** > **Events**
-3. Find your event in the list
-4. Change the **Status** dropdown to **Live**
-5. Click **Save**
-
-The event now shows as "LIVE" in the app. Users can tap "Join Live" to watch and chat.
-
-> **Tip:** You can also select the event checkbox and use the **"Set selected events to LIVE"** action from the dropdown at the top.
-
----
-
-## Step 3: During the Stream
-
-### Chat
-
-Chat works automatically. Users type messages in the app and everyone sees them in real-time. You don't need to do anything for chat — it runs on its own.
-
-If you want to send a **system message** (highlighted announcement visible to everyone):
-
-1. Go to **Admin Panel** > **Events** > **Event messages**
-2. Click **"Add Event Message"**
-3. Select the event, type your message, and check **"Is system"**
-4. Save — it appears as a gold highlighted message in the chat
-
-### Viewer Count
-
-The admin panel shows a live viewer count next to each event. A viewer is counted as "active" if they've been on the stream page in the last 90 seconds.
+Checklist een paar dagen vooraf:
+- Event aangemaakt, met het juiste Event type en Scheduled at.
+- YouTube-URL ingevuld (als er een livestream aan vast hangt).
+- Alle loterijen toegevoegd, met Fulfillment type en Points award/Winner
+  price goed op elkaar afgestemd.
+- Alle veilingitems toegevoegd, met een Starting price.
+- Leden die niet mogen winnen (presentator, personeel) staan in Excluded
+  users of worden op de avond zelf via de regie-pagina uitgesloten.
 
 ---
 
-## Running a Raffle
+## Vlak voor de stream
 
-Raffles pick random winners from people currently watching the stream.
-
-### How to Draw Winners
-
-1. Go to **Admin Panel** > **Events** > **Raffles**
-2. You'll see your raffle(s) listed with status `Pending`
-3. **Select the checkbox** next to the raffle(s) you want to draw
-4. From the **Action dropdown** at the top, select **"Draw winners for selected raffles"**
-5. Click **"Go"**
-
-That's it! The system will:
-- Look at who is currently watching (active in the last 90 seconds)
-- Randomly pick the number of winners you specified
-- Make sure nobody wins twice in the same event
-- Show an animated winner announcement in the app to all viewers
-
-### After Drawing
-
-- Winners are shown in the app's **Winners modal** (trophy icon)
-- You can see all winners in **Admin Panel** > **Events** > **Raffle winners**
-- To export winners: select them and use the **"Export winners as CSV"** action
-
-### Oops, Need a Redraw?
-
-If something went wrong:
-
-1. Go to **Raffles** in the admin
-2. Select the raffle(s)
-3. Use the **"Reset all winners for the event"** action
-4. This clears all winners and resets raffles to `Pending`
-5. Draw again when ready
+1. Start eerst je YouTube-livestream (via YouTube Studio of je
+   streamsoftware). Het systeem embed alleen de video, het start niets voor
+   je.
+2. Ga naar de Events-lijst in de admin en klik op **Regie** naast je event.
+   Je komt op `/admin/events/event/<id>/regie/`.
+3. Boven aan de regie-pagina zie je nu een knop **Zet live** (in het
+   Nederlands, want dit stukje interface is het custom regie-sjabloon). Klik
+   erop en bevestig het popup-vraagje.
+4. De status rechts van de titel verandert. Let op: deze status zelf toont
+   het Engelse woord **Scheduled**, **Live** of **Ended**, ook al staat de
+   rest van de pagina in het Nederlands. Zie je "Live" staan, dan is het
+   event zichtbaar in de app en kunnen leden "Join Live" tikken.
+5. Check meteen de teller **Kijkers nu** rechts boven de tabel. Als die na
+   een paar minuten nog op 0 staat terwijl er wel mensen in de app zouden
+   moeten zitten, is er iets mis met de polling, niet met je configuratie.
+6. Loop nog even de lijst met loterijen en veilingitems langs: staan de
+   prijsnamen en startbedragen goed, is niemand die niet mag winnen per
+   ongeluk nog niet uitgesloten.
 
 ---
 
-## Running an Auction
+## Tijdens de stream
 
-Auctions show one item at a time to viewers. Bidding happens verbally during the livestream (via YouTube chat or voice) — you manually record the final price and winner in the admin.
+### Loterij draaien
 
-### How to Run an Auction
+De tabel boven op de regie-pagina toont per loterij: Prijs, Winnaars
+(aantal), Punten, Winnaar-beleid en Resultaat.
 
-#### 1. Activate the First Item
+1. **Kondig de trekking ongeveer een minuut vooraf aan** op de stream. Alleen
+   kijkers die in de afgelopen 90 seconden hebben gepolld (app open, scherm
+   aan) tellen mee. Een telefoon die op slot gaat, stopt met pollen, dus wie
+   net z'n scherm doofde doet na 90 seconden niet meer mee. De teller
+   **trekbaar** naast Kijkers nu laat precies zien hoeveel mensen op dit
+   moment meedoen.
+2. Kies, als de loterij meer dan 1 winnaar heeft, tussen **Trek 1** (één
+   winnaar uit deze loterij) en **Trek alle (N)** (alle resterende plekken in
+   één keer). Heeft de loterij maar 1 winnaar, dan zie je alleen **Trek nu**.
+3. Je krijgt een bevestigingspopup met de naam van de prijs. Bevestigen start
+   de trekking, de knop wordt daarna even uitgeschakeld zodat een dubbelklik
+   niet per ongeluk twee keer trekt.
+4. De winnaar(s) komen in de kolom **Winnaars** te staan met een trofee-icoon.
+   Bij een loterij met Fulfillment type "Loyalty points" worden de punten op
+   dat moment al automatisch bijgeschreven, je hoeft daar verder niets voor
+   te doen.
+5. Je kunt het **Winnaar-beleid** van een loterij nog aanpassen zolang die
+   op "Pending" staat, via de dropdown in die kolom. De keuzes heten (in het
+   Engels) **Event default**, **Exclude past winners** en **Everyone can
+   win**.
 
-1. Go to **Admin Panel** > **Events** > **Auction items**
-2. Find the item you want to auction first
-3. **Select its checkbox**
-4. From the **Action dropdown**, select **"Set selected item as ACTIVE"**
-5. Click **"Go"**
+### Veiling draaien
 
-The item now appears in the app for all viewers with its title and starting price. Only one item can be active at a time — activating a new item automatically deactivates the previous one.
+De tweede tabel ("Veiling") toont per item: Item, Startbod, Huidig bod en
+Status. Er kan maar één item tegelijk actief zijn.
 
-#### 2. Announce the Item on Stream
+1. Klik op **Activeer** bij het item dat nu aan de beurt is. Een eventueel
+   ander actief item valt automatisch terug naar "Pending".
+2. Leden bieden zelf in de app, in hele euro's, minimaal het startbod of het
+   huidige bod plus de minimumverhoging. Je hoeft zelf geen bod te noteren,
+   de pagina pollt elke 10 seconden en toont het huidige hoogste bod en de
+   bieder live naast het item.
+3. Als je klaar bent met bieden, klik op **Sluit veiling**. Dit maakt
+   automatisch de hoogste bieder winnaar, zet de status op "Sold" en stuurt
+   die winnaar een melding in de app. Je kiest zelf niets, de knop doet het
+   op basis van het hoogste bod.
+4. Is er geen enkel bod binnengekomen, dan zet "Sluit veiling" het item
+   terug naar "Pending" met een waarschuwing. Je kunt het later opnieuw
+   activeren.
+5. Herhaal voor het volgende item.
 
-Tell your viewers about the item on the YouTube stream. Let them bid via YouTube chat or however you prefer.
+Je kunt tijdens de avond ook nog nieuwe loterijen of veilingitems toevoegen
+via de formulieren onderaan elke tabel ("+ Nieuwe loterij" /
+"+ Nieuw veilingitem"), ze verschijnen direct in de lijst.
 
-#### 3. Close the Bidding
+### Leden uitsluiten tijdens de avond
 
-When bidding is done:
-
-1. Go to the **Auction item** in the admin (click on its title)
-2. Set **Final price** to the winning bid amount
-3. Set **Winner** to the winning user (search by name/email)
-4. Change **Status** to **Sold**
-5. Click **Save**
-
-The app shows an animated "Sold!" banner to all viewers with the item name, price, and winner.
-
-#### 4. Next Item
-
-Repeat: activate the next item, auction it, record the winner.
-
-#### If an Item Doesn't Sell
-
-Just change its status to `Sold` without setting a winner or final price, or leave it as `Pending`.
-
-### Exporting Results
-
-1. Go to **Admin Panel** > **Events** > **Auction items**
-2. Select the items
-3. Use the **"Export auction results as CSV"** action
-4. You get a file with: item, starting price, final price, winner email, winner name
-
----
-
-## Step 4: End the Event
-
-When the stream is over:
-
-1. Go to **Admin Panel** > **Events** > **Events**
-2. Change the event **Status** to **Ended**
-3. Save
-
-The event will no longer show on the app's home screen.
-
-> **Tip:** You can use the **"Set selected events to ENDED"** bulk action.
-
----
-
-## Checklist: Before You Go Live
-
-- [ ] Event created in admin with correct date/time
-- [ ] YouTube stream link added to the event
-- [ ] Event type set correctly (`livestream` or `auction`)
-- [ ] Raffle prizes added (if doing a raffle)
-- [ ] Auction items added with starting prices (if doing an auction)
-- [ ] YouTube stream is running
-- [ ] Event status changed to **Live**
-
-## Checklist: During the Stream
-
-- [ ] Activate auction items one-by-one (if auction)
-- [ ] Draw raffle winners when ready (if raffle)
-- [ ] Record auction winners + final prices (if auction)
-
-## Checklist: After the Stream
-
-- [ ] Set event status to **Ended**
-- [ ] Export raffle winners or auction results as CSV if needed
+Onder **Uitgesloten van loting** kun je op naam of e-mailadres zoeken en een
+lid direct uitsluiten. Getypte tekst van 2 of meer tekens geeft een lijst met
+klikbare namen (met gemaskeerd e-mailadres, zoals `j***@example.com`), zodat
+je niet op een volledig e-mailadres hoeft te gokken. Uitgesloten leden tellen
+nog wel mee als kijker, maar komen niet meer in het namenrad.
 
 ---
 
-## Troubleshooting
+## Na afloop
 
-| Problem | Solution |
-|---------|----------|
-| Viewers can't see the stream | Check that the YouTube URL is correct and the YouTube stream is actually live |
-| No one shows up in raffle draw | Users must be actively watching (visited the stream page in the last 90 seconds) |
-| Raffle says "0 winners drawn" | Not enough active viewers, or all viewers already won in this event |
-| Auction item not showing in app | Make sure you used the "Set as ACTIVE" action — only one item is active at a time |
-| Chat messages not appearing | The app checks for new messages every 3 seconds — wait a moment |
-| Viewer count seems low | Only counts users who have the stream page open right now (last 90 seconds) |
-| Wrong winner drawn in raffle | Use "Reset all winners for the event" action and redraw |
+### Event beëindigen
+
+Zodra de stream klaar is, klik je op de regie-pagina op **Beëindig event**.
+Dit zet de status op "Ended" en het event verdwijnt uit het app-startscherm.
+
+### Afhandeling (prijzen naar de winnaars)
+
+Onder de kop **Afhandeling** op de regie-pagina staat één blok per loterij
+met winnaars en per verkocht veilingitem. Dit vult zich pas zodra er
+daadwerkelijk getrokken of verkocht is. De stappenindicator per winnaar
+toont 5 bolletjes: **Product → Bestelling → Factuur → Betaald →
+Afgehandeld**.
+
+Voor een loterij met Fulfillment type "Loyalty points" staat hier alleen een
+groen vinkje: de punten zijn al bij de trekking bijgeschreven, er is niets
+verder te doen.
+
+Voor een prijs met Fulfillment type "Shopify product on order" of een
+verkocht veilingitem doorloop je deze stappen:
+
+1. **Maak Shopify-product** (knop toont het bedrag erbij, bijvoorbeeld "Maak
+   Shopify-product (€25.00)", met een punt, niet een komma: het bedrag wordt
+   niet naar Nederlandse notatie vertaald). Dit maakt één keer een unlisted
+   Shopify-product voor deze prijs. Bij een loterij met meerdere winnaars
+   gebeurt dit maar één keer voor de hele loterij, niet per winnaar.
+2. Per winnaar: **Voeg toe aan bestelling** zet het product op een (nieuwe of
+   bestaande) draft order van die klant. Heeft de loterij meerdere winnaars,
+   dan kun je ook **Alles toevoegen aan bestellingen** gebruiken om dit in
+   één klik voor iedereen te doen.
+3. Heeft de prijs een bedrag (Winner price of final_price > 0), dan kun je
+   daarna **Stuur factuur** klikken om de klant een betaallink te mailen.
+   Een gratis prijs (prijs = 0) heeft geen factuurstap nodig.
+4. De knop **Check betalingen (N open)** vraagt Shopify of openstaande
+   facturen inmiddels betaald zijn. Dit draait toch elke nacht automatisch,
+   de knop is er voor als je het zelf meteen wilt weten.
+5. Zodra een winnaar de prijs echt heeft (afgehaald, verzonden, betaald),
+   klik je op **markeer afgehandeld**. Dit is de enige stap die je altijd
+   handmatig doet, het systeem weet niet wanneer iets fysiek is overhandigd.
+   Per ongeluk geklikt? De link verandert dan in **maak ongedaan**.
+
+### Exports
+
+- **Winnaars van loterijen**: ga naar **Events** → **Events**, selecteer je
+  event(en) en kies de actie **"Export ALL raffle winners of selected events
+  as CSV"**. Je kunt ook naar **Events** → **Raffle winners** gaan, daar
+  filteren en de actie **"Export selected winners as CSV"** gebruiken. Beide
+  geven een CSV met e-mailadres, naam, Shopify-klant-ID (indien gekoppeld) en
+  of de winnaar al een "je hebt gewonnen"-melding kreeg.
+- **Veilingresultaten**: ga naar **Events** → **Auction items**, selecteer
+  de verkochte items en kies **"Export selected items as CSV"**. Je krijgt
+  item, startprijs, eindprijs, winnaar-e-mail en naam.
+- **Chatlog**: op de Events-lijst, selecteer precies één event en kies de
+  actie **"Export chat CSV"**.
 
 ---
 
-## FAQ
+## Problemen oplossen
 
-**Q: Do viewers need to do anything special to enter a raffle?**
-A: No. Anyone watching the livestream is automatically eligible. They just need to have the stream page open in the app.
+**Trekking meldt "geen kijkers in de afgelopen 90s"**
+De loterij blijft dan open, je kunt gewoon later opnieuw trekken. Oorzaken:
+niemand heeft de app-stream-pagina open met het scherm aan, of iedereen die
+openstaat is al uitgesloten (eerdere winnaar bij een loterij met "Exclude
+past winners", of op de uitsluitlijst staand). Check eerst de teller
+**trekbaar** naast Kijkers nu: staat die op 0 terwijl Kijkers nu wel hoger
+is, dan is uitsluiting de oorzaak, niet afwezigheid.
 
-**Q: Can I do both a raffle AND an auction in the same event?**
-A: Yes, but set the event type to `auction` so the auction panel shows. Raffles work regardless of event type.
+**Kondig een trekking altijd ongeveer een minuut vooraf aan.** Wie net zijn
+telefoon op slot heeft gedaan, stopt met pollen en is na 90 seconden niet
+meer trekbaar, ook al kijkt hij nog gewoon mee.
 
-**Q: How does bidding work for auctions?**
-A: Bidding happens on the YouTube stream (voice/chat). The app only shows the current item and results — you manually enter the winner and price in the admin.
+**Winnaar blokkeert bij "Voeg toe aan bestelling"**
+De foutmelding noemt dan een ontbrekende Shopify-koppeling. Vraag de winnaar
+in de app naar **Instellingen** te gaan en op **Sync Shopify** te tikken.
+Kan dat niet, koppel het account handmatig via de link naar de
+gebruikersadmin die in de foutmelding staat.
 
-**Q: Can I add more raffle prizes or auction items after the event is live?**
-A: Yes. Go to the event in the admin and add them. They'll appear in the app within a few seconds.
+**Een loterij met Fulfillment type "Loyalty points" lijkt niets te doen op
+de Afhandeling-pagina**
+Dat is geen fout. De punten worden op het moment van trekken toegekend, niet
+later. Het enige wat je op de Afhandeling-pagina ziet is een groen vinkje
+ter bevestiging.
 
-**Q: What YouTube URL format should I use?**
-A: Any of these work:
-- `https://www.youtube.com/watch?v=VIDEO_ID`
-- `https://youtube.com/live/VIDEO_ID`
-- `https://youtu.be/VIDEO_ID`
+**Verwarring over "Livestream-loterij" versus de campagneloterij**
+In deze admin heet het model **Livestream-loterij** (zo staat het ook in het
+linkermenu onder Events). Dit is een andere loterij dan de "campagneloterij"
+in Campaign Studio. Ze delen geen gegevens: een winnaar van de ene telt niet
+mee bij de andere, en instellingen van de ene werken niet door in de andere.
+
+**Status op de regie-pagina staat in het Engels**
+Je ziet "Scheduled", "Live" of "Ended" staan, ook al is de rest van de
+regie-pagina Nederlands. Dat is geen fout, de statuswaarden zelf zijn nooit
+vertaald.
+
+**Verkeerde winnaar getrokken bij een loterij**
+Ga naar **Events** → **Raffles**, selecteer de loterij en gebruik de actie
+**"Reset ALL winners for selected raffles' events"**. Dit wist alle winnaars
+van het hele event (niet alleen die ene loterij) en zet alle loterijen van
+dat event terug op "Pending". Trek daarna opnieuw via de regie-pagina.
+
+**Veilingitem verschijnt niet in de app**
+Controleer of je echt op **Activeer** hebt geklikt op de regie-pagina. Alleen
+een item met status "Active" is zichtbaar voor kijkers, en er kan maar één
+tegelijk actief zijn.
+
+**Dubbelklik op Trek nu / Sluit veiling**
+Geen probleem. De knop wordt na de eerste klik even uitgeschakeld en de
+backend trekt of sluit nooit twee keer voor dezelfde loterij of hetzelfde
+item.
+
+**Factuur versturen lukt niet**
+De prijs staat dan nog wel op de draft order, die stap gaat niet verloren.
+Probeer **Stuur factuur** gewoon opnieuw, dat is altijd veilig.
