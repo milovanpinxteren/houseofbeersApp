@@ -65,6 +65,9 @@ export default function RootLayout() {
             <Stack.Screen name="welcome" options={{ headerShown: false }} />
             {/* Instant redirect into the (profile) sub-stack; no header flash */}
             <Stack.Screen name="raffle/[id]" options={{ headerShown: false }} />
+            {/* Push-notification landing page for a WhatsApp group invite
+                code (see mobile/app/go/group.tsx); owns its own heading. */}
+            <Stack.Screen name="go/group" options={{ headerShown: false }} />
             <Stack.Screen
               name="reset-password"
               options={{

@@ -521,6 +521,17 @@ export default {
     skip: 'Later, ga naar de app',
   },
 
+  // Landingspagina voor de "nieuwe groep"-pushmelding (/go/group?c=<code>)
+  goGroup: {
+    title: 'Je WhatsApp-groep',
+    body: 'We proberen de groep automatisch te openen. Lukt dat niet, tik dan op de knop.',
+    openButton: 'Open de groep in WhatsApp',
+    openFailed: 'WhatsApp kon niet worden geopend. Probeer het opnieuw.',
+    invalidTitle: 'Deze link werkt niet meer',
+    invalidBody: 'De uitnodiging is niet geldig of verlopen. Laat het ons weten, dan sturen we je een nieuwe.',
+    backToApp: 'Terug naar de app',
+  },
+
   // Recommendations
   recommendations: {
     title: 'Aanbevelingen',

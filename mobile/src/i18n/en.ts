@@ -516,6 +516,17 @@ export default {
     skip: 'Later, take me to the app',
   },
 
+  // Landing page for the "new group" push notification (/go/group?c=<code>)
+  goGroup: {
+    title: 'Your WhatsApp group',
+    body: "We're trying to open the group automatically. If that doesn't work, tap the button.",
+    openButton: 'Open the group in WhatsApp',
+    openFailed: 'Could not open WhatsApp. Please try again.',
+    invalidTitle: 'This link no longer works',
+    invalidBody: 'The invite is not valid or has expired. Let us know and we will send you a new one.',
+    backToApp: 'Back to the app',
+  },
+
   // Recommendations
   recommendations: {
     title: 'Recommendations',
