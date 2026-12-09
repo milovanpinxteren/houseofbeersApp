@@ -1,9 +1,10 @@
 import csv
+import logging
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import admin, messages
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.http import HttpResponse, JsonResponse
@@ -14,9 +15,12 @@ from django.utils.html import format_html
 from django.views.decorators.http import require_POST
 from .models import (
     Event, EventViewer, EventMessage, Raffle, RaffleWinner, AuctionItem, Bid,
+    PRESENCE_WINDOW_SECONDS, FULFILLMENT_TYPE_CHOICES,
 )
 from .services import fulfillment as fulfillment_service
 from .services import payments as payments_service
+
+logger = logging.getLogger(__name__)
 
 
 def _winner_display(user):
@@ -25,6 +29,38 @@ def _winner_display(user):
     name = (profile.display_name if profile and profile.display_name
             else user.first_name) or 'Member'
     return f'{name} ({user.email})'
+
+
+def _mask_email(email):
+    """j***@example.com — enough for an operator to recognise 'is this the
+    right person' without exposing the full address in a search dropdown."""
+    local, _, domain = email.partition('@')
+    if not domain:
+        return email
+    masked_local = (local[0] + '***') if local else '***'
+    return f'{masked_local}@{domain}'
+
+
+def _fulfillment_current_step(fulfillment_status, payment_status, has_price):
+    """Map fulfillment/payment state to a 1-5 stage for the regie step
+    indicator: 1 Product -> 2 Bestelling -> 3 Factuur -> 4 Betaald ->
+    5 Afgehandeld. Free/manual prizes (has_price=False) have no
+    invoice/payment stage, so they jump straight from 'on an order' to
+    'afgehandeld'."""
+    if fulfillment_status == 'fulfilled':
+        return 5
+    if has_price and payment_status == 'paid':
+        return 4
+    if fulfillment_status == 'invoice_sent' or (
+            has_price and payment_status == 'invoiced'):
+        return 3
+    if fulfillment_status in ('draft_created', 'added_to_order'):
+        return 2
+    return 1
+
+
+def _shopify_link_missing(fulfillment_error):
+    return 'Geen Shopify-koppeling' in (fulfillment_error or '')
 
 
 def _winners_csv_response(winners):
@@ -96,11 +132,32 @@ class EventAdmin(admin.ModelAdmin):
     list_filter = ['status', 'event_type', 'scheduled_at']
     list_editable = ['status', 'exclude_past_winners']
     search_fields = ['title', 'description']
-    readonly_fields = ['created_at', 'updated_at']
+    readonly_fields = ['reactions_rev', 'created_at', 'updated_at']
     ordering = ['-scheduled_at']
     filter_horizontal = ['excluded_users']
     inlines = [AuctionItemInline, RaffleInline]
     actions = ['set_live', 'set_ended', 'export_winners_csv', 'export_chat_csv']
+    fieldsets = (
+        ('Basis', {
+            'fields': ('title', 'description', 'event_type', 'scheduled_at',
+                       'youtube_url', 'image_url'),
+        }),
+        ('Status', {
+            'fields': ('status',),
+            'description': (
+                'Normaal via de “Zet live” / “Beëindig event”-knoppen op de '
+                'regie-pagina, niet hier.'
+            ),
+        }),
+        ('Loting', {
+            'fields': ('exclude_past_winners', 'excluded_users'),
+        }),
+        ('Intern', {
+            'fields': ('reactions_rev', 'created_at', 'updated_at'),
+            'classes': ('collapse',),
+            'description': 'Technische velden, niet voor dagelijks gebruik.',
+        }),
+    )
 
     def get_urls(self):
         # Custom URLs must precede the default ones or <pk>/change/ wins.
@@ -111,15 +168,27 @@ class EventAdmin(admin.ModelAdmin):
             path('<int:event_id>/regie/stats/',
                  self.admin_site.admin_view(self.regie_stats_view),
                  name='events_event_regie_stats'),
+            path('<int:event_id>/regie/status/live/',
+                 self.admin_site.admin_view(require_POST(self.regie_set_live_view)),
+                 name='events_event_regie_set_live'),
+            path('<int:event_id>/regie/status/ended/',
+                 self.admin_site.admin_view(require_POST(self.regie_set_ended_view)),
+                 name='events_event_regie_set_ended'),
             path('<int:event_id>/regie/draw/<int:raffle_id>/',
                  self.admin_site.admin_view(require_POST(self.regie_draw_view)),
                  name='events_event_regie_draw'),
             path('<int:event_id>/regie/policy/<int:raffle_id>/',
                  self.admin_site.admin_view(require_POST(self.regie_policy_view)),
                  name='events_event_regie_policy'),
+            path('<int:event_id>/regie/raffle/save/',
+                 self.admin_site.admin_view(require_POST(self.regie_raffle_save_view)),
+                 name='events_event_regie_raffle_save'),
             path('<int:event_id>/regie/exclude/add/',
                  self.admin_site.admin_view(require_POST(self.regie_exclude_add_view)),
                  name='events_event_regie_exclude_add'),
+            path('<int:event_id>/regie/exclude/search/',
+                 self.admin_site.admin_view(self.regie_exclude_search_view),
+                 name='events_event_regie_exclude_search'),
             path('<int:event_id>/regie/exclude/remove/',
                  self.admin_site.admin_view(require_POST(self.regie_exclude_remove_view)),
                  name='events_event_regie_exclude_remove'),
@@ -190,7 +259,16 @@ class EventAdmin(admin.ModelAdmin):
         fulfillment_raffles = [r for r in raffles if r.status == 'drawn']
         for raffle in fulfillment_raffles:
             raffle.effective_price = raffle.winner_price or 0
+            raffle.has_price = bool(raffle.effective_price)
+            for w in raffle.winners.all():
+                w.fulfillment_step = _fulfillment_current_step(
+                    w.fulfillment_status, w.payment_status, raffle.has_price)
+                w.shopify_link_missing = _shopify_link_missing(w.fulfillment_error)
         sold_auction_items = [i for i in auction_items if i.status == 'sold']
+        for item in sold_auction_items:
+            item.fulfillment_step = _fulfillment_current_step(
+                item.fulfillment_status, item.payment_status, True)
+            item.shopify_link_missing = _shopify_link_missing(item.fulfillment_error)
         processed, total = fulfillment_service.fulfillment_progress(event)
         payment_open_count = len(payments_service.payment_targets(event))
 
@@ -203,7 +281,9 @@ class EventAdmin(admin.ModelAdmin):
             'total_count': len(raffles),
             'prize_unit_count': sum(r.num_winners for r in raffles),
             'active_viewer_count': event.active_viewer_count(),
+            'eligible_count': self._eligible_viewer_count(event),
             'policy_choices': Raffle.WINNER_POLICY_CHOICES,
+            'fulfillment_type_choices': FULFILLMENT_TYPE_CHOICES,
             'auction_items': auction_items,
             'excluded_users': list(
                 event.excluded_users.order_by('first_name', 'email')
@@ -219,6 +299,29 @@ class EventAdmin(admin.ModelAdmin):
         event = get_object_or_404(Event, pk=event_id)
         return render(request, 'events/regie.html',
                       self._regie_context(request, event))
+
+    def _eligible_viewer_count(self, event):
+        """Active viewers (90s window) minus the event's excluded_users,
+        minus past winners when the first still-open raffle's effective
+        policy excludes them. Reuses the same querysets as
+        Raffle.draw_winners() so this stays cheap at ~200 concurrent
+        viewers; it is an operator-facing estimate, not a guarantee (the
+        real exclusion set is re-evaluated per raffle at draw time)."""
+        cutoff = timezone.now() - timezone.timedelta(seconds=PRESENCE_WINDOW_SECONDS)
+        viewer_ids = set(
+            event.viewers.filter(last_seen_at__gte=cutoff)
+            .values_list('user_id', flat=True)
+        )
+        if not viewer_ids:
+            return 0
+        ineligible = set(event.excluded_users.values_list('id', flat=True))
+        first_pending = event.raffles.filter(status='pending').order_by('id').first()
+        if first_pending is not None and first_pending.excludes_past_winners():
+            ineligible |= set(
+                RaffleWinner.objects.filter(raffle__event=event)
+                .values_list('user_id', flat=True)
+            )
+        return len(viewer_ids - ineligible)
 
     def regie_stats_view(self, request, event_id):
         event = get_object_or_404(Event, pk=event_id)
@@ -240,12 +343,47 @@ class EventAdmin(admin.ModelAdmin):
             }
         return JsonResponse({
             'active_viewer_count': event.active_viewer_count(),
+            'eligible_count': self._eligible_viewer_count(event),
             'status': event.status,
+            'status_display': event.get_status_display(),
+            'drawn_count': Raffle.objects.filter(event=event, status='drawn').count(),
             'winner_count': RaffleWinner.objects.filter(
                 raffle__event=event
             ).count(),
             'auction': auction,
         })
+
+    def regie_set_live_view(self, request, event_id):
+        if not request.user.has_perm('events.change_event'):
+            raise PermissionDenied
+        event = get_object_or_404(Event, pk=event_id)
+        if event.status != 'scheduled':
+            messages.warning(
+                request,
+                f"'{event.title}' staat niet op “Gepland” (nu: "
+                f"“{event.get_status_display()}”) — niet gewijzigd.",
+            )
+        else:
+            event.status = 'live'
+            event.save(update_fields=['status'])
+            messages.success(request, f"'{event.title}' is nu live.")
+        return redirect('admin:events_event_regie', event_id)
+
+    def regie_set_ended_view(self, request, event_id):
+        if not request.user.has_perm('events.change_event'):
+            raise PermissionDenied
+        event = get_object_or_404(Event, pk=event_id)
+        if event.status != 'live':
+            messages.warning(
+                request,
+                f"'{event.title}' staat niet op “Live” (nu: "
+                f"“{event.get_status_display()}”) — niet gewijzigd.",
+            )
+        else:
+            event.status = 'ended'
+            event.save(update_fields=['status'])
+            messages.success(request, f"'{event.title}' is beëindigd.")
+        return redirect('admin:events_event_regie', event_id)
 
     def regie_draw_view(self, request, event_id, raffle_id):
         if not request.user.has_perm('events.change_raffle'):
@@ -277,6 +415,65 @@ class EventAdmin(admin.ModelAdmin):
                 f"'{raffle.prize_name}': geen kijkers in de afgelopen 90s "
                 "om uit te trekken. De loting blijft open.",
             )
+        return redirect('admin:events_event_regie', event_id)
+
+    def regie_raffle_save_view(self, request, event_id):
+        """Create a new raffle from the regie page's "+ Nieuwe loterij"
+        form — mirrors regie_auction_save_view's hand-parsed POST fields,
+        but delegates coherence rules (points <-> fulfillment_type <->
+        winner_price) to Raffle.clean() via full_clean() so this stays in
+        sync with the admin inline."""
+        if not request.user.has_perm('events.add_raffle'):
+            raise PermissionDenied
+        event = get_object_or_404(Event, pk=event_id)
+
+        prize_name = request.POST.get('prize_name', '').strip()
+        if not prize_name:
+            messages.error(request, 'Prijsnaam is verplicht.')
+            return redirect('admin:events_event_regie', event_id)
+
+        num_winners_raw = request.POST.get('num_winners', '').strip()
+        if not num_winners_raw.isdigit() or int(num_winners_raw) < 1:
+            messages.error(request, 'Aantal winnaars moet minstens 1 zijn.')
+            return redirect('admin:events_event_regie', event_id)
+        num_winners = int(num_winners_raw)
+
+        winner_policy = request.POST.get('winner_policy', 'inherit')
+        if winner_policy not in {v for v, _ in Raffle.WINNER_POLICY_CHOICES}:
+            winner_policy = 'inherit'
+
+        fulfillment_type = request.POST.get('fulfillment_type', 'manual')
+
+        points_raw = request.POST.get('points_award', '').strip()
+        points_award = int(points_raw) if points_raw.isdigit() else 0
+
+        price_raw = request.POST.get('winner_price', '').strip()
+        winner_price = None
+        if price_raw:
+            try:
+                winner_price = Decimal(price_raw)
+            except InvalidOperation:
+                messages.error(request, 'Ongeldige winnaarsprijs.')
+                return redirect('admin:events_event_regie', event_id)
+
+        raffle = Raffle(
+            event=event, prize_name=prize_name, num_winners=num_winners,
+            winner_policy=winner_policy, fulfillment_type=fulfillment_type,
+            points_award=points_award, winner_price=winner_price,
+        )
+        try:
+            raffle.full_clean()
+        except ValidationError as e:
+            for field_errors in e.message_dict.values():
+                for msg in field_errors:
+                    messages.error(request, msg)
+            return redirect('admin:events_event_regie', event_id)
+
+        raffle.save()
+        messages.success(
+            request,
+            f"Loting '{raffle.prize_name}' toegevoegd ({raffle.num_winners}×).",
+        )
         return redirect('admin:events_event_regie', event_id)
 
     def regie_exclude_add_view(self, request, event_id):
@@ -316,6 +513,37 @@ class EventAdmin(admin.ModelAdmin):
                 f'Meerdere leden gevonden — gebruik het e-mailadres: {options}',
             )
         return redirect('admin:events_event_regie', event_id)
+
+    def regie_exclude_search_view(self, request, event_id):
+        """GET typeahead backing the exclusion picker: up to 10 name+masked-
+        email matches for a >=2 char query. The free-text POST flow above
+        still works unchanged (exact email keeps its one-click path); this
+        just gives the operator something to click instead of guessing a
+        full email for the "meerdere leden gevonden" dead end."""
+        if not request.user.has_perm('events.change_event'):
+            raise PermissionDenied
+        get_object_or_404(Event, pk=event_id)  # 404s a bad event id
+        query = request.GET.get('q', '').strip()
+        if len(query) < 2:
+            return JsonResponse({'matches': []})
+
+        User = get_user_model()
+        matches = list(
+            User.objects.filter(
+                Q(email__icontains=query)
+                | Q(first_name__icontains=query)
+                | Q(last_name__icontains=query)
+            ).order_by('first_name', 'email')[:10]
+        )
+        return JsonResponse({'matches': [
+            {
+                'id': u.pk,
+                'name': f'{u.first_name} {u.last_name}'.strip() or 'Member',
+                'email': u.email,
+                'email_masked': _mask_email(u.email),
+            }
+            for u in matches
+        ]})
 
     def regie_exclude_remove_view(self, request, event_id):
         if not request.user.has_perm('events.change_event'):
@@ -402,6 +630,34 @@ class EventAdmin(admin.ModelAdmin):
         )
         return redirect('admin:events_event_regie', event_id)
 
+    def _notify_auction_winner(self, item):
+        """Durable outbox notification for an auction winner — mirrors
+        Raffle._notify_winners' "never break the caller" discipline. Uses
+        kind='transactional' (notifications.models.NotificationDelivery has
+        no 'auction' kind; 'raffle' would mis-categorise this as a draw for
+        delivery-settings purposes, 'transactional' fits an order-adjacent
+        win)."""
+        try:
+            from notifications.services import send_notification
+
+            send_notification(
+                item.winner,
+                kind='transactional',
+                title='Je hebt de veiling gewonnen!',
+                body=(
+                    f'Je hebt de veiling gewonnen: {item.title} voor '
+                    f'€{item.final_price}.'
+                ),
+                data={'url': f'/livestream?eventId={item.event_id}'},
+                dedupe_key=f'event-auction:{item.pk}:won',
+            )
+        except Exception as e:
+            logger.error(
+                f"Winner notification failed for auction item {item.pk}, "
+                f"user {item.winner.email}: {e}",
+                exc_info=True,
+            )
+
     def regie_auction_close_view(self, request, event_id, item_id):
         if not request.user.has_perm('events.change_auctionitem'):
             raise PermissionDenied
@@ -434,6 +690,10 @@ class EventAdmin(admin.ModelAdmin):
             item.save(update_fields=[
                 'winner', 'final_price', 'status', 'updated_at',
             ])
+        # Outside the transaction, after commit: same discipline as
+        # Raffle._notify_winners — network I/O must never undo the close,
+        # and there is always a winner here (the no-bids case returned above).
+        self._notify_auction_winner(item)
         messages.success(
             request,
             f"'{item.title}' verkocht aan {_winner_display(top.user)} "
@@ -698,29 +958,22 @@ class RaffleAdmin(admin.ModelAdmin):
         return ', '.join(w.user.email for w in winners)
     winner_list_display.short_description = 'Winners'
 
-    @admin.action(description='Draw winners for selected raffles')
+    @admin.action(description='Trek winnaars — ga naar de livestream regie')
     def draw_winners(self, request, queryset):
-        for raffle in queryset.filter(status='pending'):
-            winners = raffle.draw_winners()
-            if winners is None:
-                # Another request (e.g. a double click) already drew this raffle
-                self.message_user(
-                    request,
-                    f"Raffle '{raffle.prize_name}': already drawn, skipped.",
-                    level='warning',
-                )
-            elif winners:
-                names = ', '.join(w.user.email for w in winners)
-                self.message_user(
-                    request,
-                    f"Raffle '{raffle.prize_name}': {len(winners)} winner(s) drawn - {names}",
-                )
-            else:
-                self.message_user(
-                    request,
-                    f"Raffle '{raffle.prize_name}': No eligible viewers to draw from.",
-                    level='warning',
-                )
+        # Trekken gebeurt voortaan op de regie-pagina (met live viewer-count,
+        # eligible-count en de dubbelklik-guard) — deze actie stuurt er nu
+        # alleen naartoe, zodat er maar één trekpad is.
+        event_ids = sorted(set(queryset.values_list('event_id', flat=True)))
+        if not event_ids:
+            self.message_user(request, 'Geen loting geselecteerd.', level='warning')
+            return None
+        self.message_user(
+            request,
+            'Trekken gebeurt voortaan op de livestream regie-pagina — '
+            'gebruik daar "Trek 1" of "Trek alle" per loting.',
+            level='warning',
+        )
+        return redirect('admin:events_event_regie', event_ids[0])
 
     @admin.action(description='Reset ALL winners for selected raffles\' events')
     def reset_event_winners(self, request, queryset):
@@ -786,23 +1039,22 @@ class AuctionItemAdmin(admin.ModelAdmin):
         return obj.winner.email
     winner_display.short_description = 'Winner'
 
-    @admin.action(description='Set selected item as ACTIVE (deactivates others in same event)')
+    @admin.action(description='Activeer item — ga naar de livestream regie')
     def set_active(self, request, queryset):
-        if queryset.count() != 1:
-            self.message_user(
-                request,
-                'Select exactly one item to set as active.',
-                level='error',
-            )
-            return
+        # Activeren/sluiten gebeurt voortaan op de regie-pagina (de "Activeer"
+        # / "Sluit veiling"-knoppen) — deze actie stuurt er nu alleen
+        # naartoe, zodat er maar één activeerpad is.
         item = queryset.first()
-        # Deactivate other active items in the same event
-        AuctionItem.objects.filter(
-            event=item.event, status='active',
-        ).exclude(id=item.id).update(status='pending')
-        item.status = 'active'
-        item.save()
-        self.message_user(request, f"'{item.title}' is now active.")
+        if item is None:
+            self.message_user(request, 'Geen item geselecteerd.', level='warning')
+            return None
+        self.message_user(
+            request,
+            'Een veilingitem activeren gebeurt voortaan op de livestream '
+            'regie-pagina — gebruik daar de knop "Activeer".',
+            level='warning',
+        )
+        return redirect('admin:events_event_regie', item.event_id)
 
     @admin.action(description='Export selected items as CSV')
     def export_auction_results_csv(self, request, queryset):

@@ -14,7 +14,10 @@ winners and their outbox notifications (the dedupe key would otherwise
 suppress the notification on the next test draw), and refreshes presence.
 
 Draw during the rehearsal exactly as on the night itself: Django admin →
-Raffles → "Draw winners", with the PWA open on the livestream screen.
+Events → the demo event's "Regie" button → "Trek 1" / "Trek alle" per
+loting, with the PWA open on the livestream screen. (The Raffle admin's
+"Draw winners" action now just redirects to this same regie page — it is
+no longer a separate draw path.)
 
 Refuses to run when DEBUG is off: this writes fake users and fake presence.
 """

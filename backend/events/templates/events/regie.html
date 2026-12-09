@@ -109,6 +109,24 @@
   .regie .p-status.cancelled { background: #fdecea; color: #b71c1c; }
   .regie .f-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .regie .draw-btn.small { padding: 4px 10px; font-size: 13px; }
+  .regie .step-indicator { display: flex; gap: 3px; }
+  .regie .step-indicator .step {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 18px; height: 18px; border-radius: 50%; font-size: 10px;
+    background: var(--darkened-bg, #f0f0f0); border: 1px solid var(--border-color, #ccc);
+    color: var(--body-quiet-color, #999);
+  }
+  .regie .step-indicator .step.done {
+    background: var(--message-success-bg, #e8f5e9); color: #2e7d32;
+    border-color: transparent;
+  }
+  .regie .step-indicator .step.current {
+    border: 2px solid #2e7d32; font-weight: 700;
+  }
+  .regie .exclude-matches { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .regie .exclude-matches button.chip {
+    cursor: pointer; font: inherit; color: inherit;
+  }
 </style>
 {% endblock %}
 
@@ -127,8 +145,27 @@
     <span class="regie-stat {% if event.status == 'live' %}live{% endif %}">
       Status: <b id="event-status">{{ event.get_status_display }}</b>
     </span>
-    <span class="regie-stat live">
+    {% if perms.events.change_event %}
+      {% if event.status == 'scheduled' %}
+      <form method="post" class="inline-form"
+            action="{% url 'admin:events_event_regie_set_live' event.pk %}"
+            onsubmit="return regieConfirmDraw(this, 'Event live zetten')">
+        {% csrf_token %}
+        <button type="submit" class="draw-btn">Zet live</button>
+      </form>
+      {% elif event.status == 'live' %}
+      <form method="post" class="inline-form"
+            action="{% url 'admin:events_event_regie_set_ended' event.pk %}"
+            onsubmit="return regieConfirmDraw(this, 'Event beëindigen')">
+        {% csrf_token %}
+        <button type="submit" class="draw-btn secondary">Beëindig event</button>
+      </form>
+      {% endif %}
+    {% endif %}
+    <span class="regie-stat live"
+          title="Kijkers die in de afgelopen 90 seconden gepolld hebben (app open, scherm aan). Trekbaar telt daarbinnen ook uitgesloten leden en — als de eerste openstaande loting dat beleid heeft — eerdere winnaars af.">
       Kijkers nu: <b id="viewer-count">{{ active_viewer_count }}</b>
+      · trekbaar: <b id="eligible-count">{{ eligible_count }}</b>
     </span>
     <span class="regie-stat">
       Getrokken: <b id="drawn-count">{{ drawn_count }}</b> / {{ total_count }}
@@ -235,11 +272,45 @@
         </td>
       </tr>
       {% empty %}
-      <tr><td colspan="7">Nog geen lotingen — voeg ze toe op het Event of via
-        <code>manage.py import_raffles</code>.</td></tr>
+      <tr><td colspan="7">Nog geen lotingen — voeg er een toe via
+        “+ Nieuwe loterij” hieronder.</td></tr>
       {% endfor %}
     </tbody>
   </table>
+
+  {% if perms.events.add_raffle %}
+  <details>
+    <summary><b>+ Nieuwe loterij</b></summary>
+    <form method="post" class="auction-form"
+          action="{% url 'admin:events_event_regie_raffle_save' event.pk %}">
+      {% csrf_token %}
+      <label>Prijsnaam <input type="text" name="prize_name" required></label>
+      <label>Aantal winnaars <input type="number" name="num_winners" value="1" min="1" required></label>
+      <label>Winnaar-beleid
+        <select name="winner_policy">
+          {% for value, label in policy_choices %}
+          <option value="{{ value }}" {% if value == 'inherit' %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Punten p.p. <input type="number" name="points_award" value="0" min="0"></label>
+      <label>Afhandeling
+        <select name="fulfillment_type">
+          {% for value, label in fulfillment_type_choices %}
+          <option value="{{ value }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Winnaarsprijs € <input type="number" name="winner_price" step="0.01" placeholder="leeg = geen prijs ingevuld"></label>
+      <button type="submit" class="draw-btn secondary">Toevoegen</button>
+    </form>
+    <p class="muted">
+      Punten p.p. invullen kan alleen bij afhandeling “Loyaltypunten”; een
+      winnaarsprijs is verplicht bij afhandeling “Shopify-product op
+      bestelling” (vul 0 in voor gratis).
+    </p>
+  </details>
+  {% endif %}
 
   <h2>Veiling</h2>
   <p class="muted">
@@ -410,6 +481,13 @@
             <td>{{ w.user.first_name }} {{ w.user.last_name }}</td>
             <td class="muted">{{ w.user.email }}</td>
             <td>
+              <div class="step-indicator" title="1 Product → 2 Bestelling → 3 Factuur → 4 Betaald → 5 Afgehandeld">
+                {% for i in "12345" %}
+                <span class="step{% if forloop.counter <= w.fulfillment_step %} done{% endif %}{% if forloop.counter == w.fulfillment_step %} current{% endif %}">{{ forloop.counter }}</span>
+                {% endfor %}
+              </div>
+            </td>
+            <td>
               <span class="f-status {{ w.fulfillment_status }}">{{ w.get_fulfillment_status_display }}</span>
               {% if raffle.effective_price and w.shopify_order_gid %}
                 <span class="p-status {{ w.payment_status }}">
@@ -419,7 +497,17 @@
                   {% else %}Niet betaald{% endif %}
                 </span>
               {% endif %}
-              {% if w.fulfillment_error %}<div class="f-error">{{ w.fulfillment_error }}</div>{% endif %}
+              {% if w.fulfillment_error %}
+                {% if w.shopify_link_missing %}
+                <div class="f-error">
+                  Dit lid heeft geen Shopify-koppeling — laat ze in de app
+                  op “Sync Shopify” tikken, of koppel handmatig in de
+                  <a href="{% url 'admin:users_user_change' w.user.pk %}">admin</a>.
+                </div>
+                {% else %}
+                <div class="f-error">{{ w.fulfillment_error }}</div>
+                {% endif %}
+              {% endif %}
             </td>
             <td class="f-actions">
               {% if raffle.fulfillment_type == 'shopify' and w.fulfillment_status != 'fulfilled' %}
@@ -489,6 +577,13 @@
           <td>{{ item.winner.first_name }} {{ item.winner.last_name }}</td>
           <td class="muted">{{ item.winner.email }}</td>
           <td>
+            <div class="step-indicator" title="1 Product → 2 Bestelling → 3 Factuur → 4 Betaald → 5 Afgehandeld">
+              {% for i in "12345" %}
+              <span class="step{% if forloop.counter <= item.fulfillment_step %} done{% endif %}{% if forloop.counter == item.fulfillment_step %} current{% endif %}">{{ forloop.counter }}</span>
+              {% endfor %}
+            </div>
+          </td>
+          <td>
             <span class="f-status {{ item.fulfillment_status }}">{{ item.get_fulfillment_status_display }}</span>
             {% if item.final_price and item.shopify_order_gid %}
               <span class="p-status {{ item.payment_status }}">
@@ -498,7 +593,17 @@
                 {% else %}Niet betaald{% endif %}
               </span>
             {% endif %}
-            {% if item.fulfillment_error %}<div class="f-error">{{ item.fulfillment_error }}</div>{% endif %}
+            {% if item.fulfillment_error %}
+              {% if item.shopify_link_missing %}
+              <div class="f-error">
+                Dit lid heeft geen Shopify-koppeling — laat ze in de app
+                op “Sync Shopify” tikken, of koppel handmatig in de
+                <a href="{% url 'admin:users_user_change' item.winner.pk %}">admin</a>.
+              </div>
+              {% else %}
+              <div class="f-error">{{ item.fulfillment_error }}</div>
+              {% endif %}
+            {% endif %}
           </td>
           <td class="f-actions">
             {% if item.fulfillment_status != 'fulfilled' %}
@@ -567,13 +672,14 @@
     <span class="muted">Niemand uitgesloten.</span>
     {% endfor %}
   </div>
-  <form method="post" style="margin-top: 8px;"
+  <form method="post" style="margin-top: 8px;" id="exclude-form"
         action="{% url 'admin:events_event_regie_exclude_add' event.pk %}">
     {% csrf_token %}
-    <input type="text" name="q" placeholder="naam of e-mailadres"
-           style="padding: 6px; min-width: 260px;">
+    <input type="text" name="q" id="exclude-q" placeholder="naam of e-mailadres"
+           style="padding: 6px; min-width: 260px;" autocomplete="off">
     <button type="submit" class="draw-btn secondary">Uitsluiten</button>
   </form>
+  <div id="exclude-matches" class="exclude-matches muted"></div>
 </div>
 
 <script>
@@ -593,6 +699,18 @@
           if (!data) return;
           document.getElementById('viewer-count').textContent =
             data.active_viewer_count;
+          const eligibleEl = document.getElementById('eligible-count');
+          if (eligibleEl && data.eligible_count !== undefined) {
+            eligibleEl.textContent = data.eligible_count;
+          }
+          const statusEl = document.getElementById('event-status');
+          if (statusEl && data.status_display) {
+            statusEl.textContent = data.status_display;
+          }
+          const drawnEl = document.getElementById('drawn-count');
+          if (drawnEl && data.drawn_count !== undefined) {
+            drawnEl.textContent = data.drawn_count;
+          }
           // Live bid updates for the active auction item, so the host can
           // call out bids without refreshing the page.
           if (data.auction && data.auction.current_bid !== null) {
@@ -610,6 +728,45 @@
         })
         .catch(function () {});
     }, 10000);
+  })();
+  (function excludeSearch() {
+    const input = document.getElementById('exclude-q');
+    const form = document.getElementById('exclude-form');
+    const resultsBox = document.getElementById('exclude-matches');
+    if (!input || !form || !resultsBox) return;
+    const searchUrl = "{% url 'admin:events_event_regie_exclude_search' event.pk %}";
+    let timer = null;
+    input.addEventListener('input', function () {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (q.length < 2) { resultsBox.innerHTML = ''; return; }
+      timer = setTimeout(function () {
+        fetch(searchUrl + '?q=' + encodeURIComponent(q), {credentials: 'same-origin'})
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            resultsBox.innerHTML = '';
+            if (!data) return;
+            if (!data.matches.length) {
+              resultsBox.textContent = 'Geen leden gevonden.';
+              return;
+            }
+            data.matches.forEach(function (m) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'chip';
+              btn.textContent = m.name + ' · ' + m.email_masked;
+              btn.onclick = function () {
+                // Submits the exact email through the existing direct-email
+                // path, which resolves to a single unambiguous match.
+                input.value = m.email;
+                form.submit();
+              };
+              resultsBox.appendChild(btn);
+            });
+          })
+          .catch(function () {});
+      }, 300);
+    });
   })();
 </script>
 {% endblock %}

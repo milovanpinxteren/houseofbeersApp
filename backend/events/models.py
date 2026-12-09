@@ -1,5 +1,6 @@
 import logging
 import random
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.conf import settings
 from django.utils import timezone
@@ -28,11 +29,33 @@ class Event(models.Model):
 
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True)
-    event_type = models.CharField(max_length=20, choices=EVENT_TYPE_CHOICES, default='livestream')
-    scheduled_at = models.DateTimeField()
-    youtube_url = models.URLField(max_length=500, blank=True)
+    event_type = models.CharField(
+        max_length=20, choices=EVENT_TYPE_CHOICES, default='livestream',
+        help_text=(
+            "Bepaalt hoe de kaart in de app wordt getoond (livestream, "
+            "veiling, tasting, ...); verandert niets aan de regie-pagina."
+        ),
+    )
+    scheduled_at = models.DateTimeField(
+        help_text=(
+            "Geplande datum/tijd, alleen informatief voor de app-kaart. "
+            "Zet het event pas live/beëindigd via de knoppen op de "
+            "regie-pagina, dat gebeurt niet automatisch op dit tijdstip."
+        ),
+    )
+    youtube_url = models.URLField(
+        max_length=500, blank=True,
+        help_text="YouTube-URL van de livestream die in de app wordt ingesloten.",
+    )
     image_url = models.URLField(max_length=500, blank=True)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='scheduled')
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default='scheduled',
+        help_text=(
+            "Normaal via de regie-pagina gewijzigd (“Zet live” / "
+            "“Beëindig event”). Hier handmatig aanpassen werkt ook, maar "
+            "zorg dat dit synchroon loopt met de echte stream."
+        ),
+    )
     exclude_past_winners = models.BooleanField(
         default=True,
         help_text="If checked, users who already won a raffle in this event cannot win again"
@@ -147,17 +170,30 @@ class Raffle(models.Model):
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name='raffles')
     prize_name = models.CharField(max_length=200)
     shopify_product_id = models.CharField(max_length=255, blank=True)
-    num_winners = models.PositiveIntegerField(default=1)
+    num_winners = models.PositiveIntegerField(
+        default=1,
+        help_text=(
+            "Aantal prijzen in deze loting. Bepaalt hoeveel winnaars in "
+            "totaal getrokken worden — eventueel verspreid over meerdere "
+            "trekkingen (“Trek 1” op de regie-pagina)."
+        ),
+    )
     fulfillment_type = models.CharField(
         max_length=10, choices=FULFILLMENT_TYPE_CHOICES, default='manual',
-        help_text="How winners receive this prize",
+        help_text=(
+            "Hoe winnaars hun prijs krijgen. “Loyaltypunten” vereist punten "
+            "> 0 bij Punten p.p. hieronder; “Shopify-product op bestelling” "
+            "vereist een winnaarsprijs (0 mag, leeg niet); “Handmatig” "
+            "gebruikt geen van beide."
+        ),
     )
     winner_price = models.DecimalField(
         max_digits=8, decimal_places=2, null=True, blank=True,
         help_text=(
-            "What the winner pays for the prize (empty/0 = free). Only "
-            "meaningful for Shopify fulfillment, e.g. 'won for €100, "
-            "normally €200'."
+            "Wat de winnaar voor de prijs betaalt (0 = gratis, maar vul "
+            "altijd iets in). Alleen van toepassing bij afhandeling "
+            "“Shopify-product op bestelling”, bv. 'gewonnen voor €100, "
+            "normaal €200'."
         ),
     )
     # Set once the prize product exists on Shopify (UNLISTED), so every
@@ -174,8 +210,9 @@ class Raffle(models.Model):
     points_award = models.PositiveIntegerField(
         default=0,
         help_text=(
-            "Loyalty points credited to EACH winner automatically on draw "
-            "(0 = physical prize, manual fulfillment)"
+            "Punten die bij trekking automatisch aan ELKE winnaar worden "
+            "bijgeschreven. Alleen invullen bij afhandeling "
+            "“Loyaltypunten” — laat op 0 bij een fysieke of handmatige prijs."
         ),
     )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
@@ -184,9 +221,39 @@ class Raffle(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        verbose_name = 'Livestream-loterij'
+        verbose_name_plural = 'Livestream-loterijen'
 
     def __str__(self):
         return f"{self.prize_name} ({self.get_status_display()}) - {self.event.title}"
+
+    def clean(self):
+        """Keep fulfillment_type, points_award and winner_price coherent —
+        enforced here so both the admin inline form and the regie
+        "+ Nieuwe loterij" form (which calls full_clean() directly) get the
+        same rules."""
+        super().clean()
+        errors = {}
+        if self.fulfillment_type == 'points':
+            if not self.points_award:
+                errors['points_award'] = (
+                    "Afhandeling “Loyaltypunten” vereist een aantal punten "
+                    "groter dan 0 bij “Punten p.p.”."
+                )
+        elif self.points_award:
+            errors['points_award'] = (
+                "“Punten p.p.” is alleen van toepassing bij afhandeling "
+                "“Loyaltypunten” (nu staat afhandeling op "
+                f"“{self.get_fulfillment_type_display()}”) — zet "
+                "afhandeling op “Loyaltypunten” of zet punten terug naar 0."
+            )
+        if self.fulfillment_type == 'shopify' and self.winner_price is None:
+            errors['winner_price'] = (
+                "Afhandeling “Shopify-product op bestelling” vereist een "
+                "winnaarsprijs (vul 0 in voor een gratis prijs)."
+            )
+        if errors:
+            raise ValidationError(errors)
 
     def excludes_past_winners(self):
         """Effective winner policy: per-raffle override, else the event flag."""
@@ -381,7 +448,13 @@ class AuctionItem(models.Model):
         max_digits=3, decimal_places=2, null=True, blank=True,
     )
     image_url = models.URLField(max_length=500, blank=True)
-    starting_price = models.DecimalField(max_digits=10, decimal_places=2)
+    starting_price = models.DecimalField(
+        max_digits=10, decimal_places=2,
+        help_text=(
+            "Startbod in euro's. Wordt ook de catalogusprijs als er later "
+            "een Shopify-product voor wordt aangemaakt bij afhandeling."
+        ),
+    )
     min_increment = models.PositiveIntegerField(
         default=5, help_text="Minimum euros above the current bid",
     )

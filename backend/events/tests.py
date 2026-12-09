@@ -1551,3 +1551,427 @@ class ChatCsvExportTests(TestCase):
         event_admin, response = self.export(Event.objects.all())
         self.assertIsNone(response)
         event_admin.message_user.assert_called_once()
+
+
+class RaffleCleanTests(TestCase):
+    """Raffle.clean() couples fulfillment_type, points_award and
+    winner_price — exercised directly (model-level) so both the admin
+    inline form and the regie "+ Nieuwe loterij" view (which calls
+    full_clean()) inherit the same rules."""
+
+    def setUp(self):
+        self.event = make_event()
+
+    def make(self, **kwargs):
+        defaults = dict(
+            event=self.event, prize_name='Testprijs', num_winners=1,
+            fulfillment_type='manual', points_award=0, winner_price=None,
+        )
+        defaults.update(kwargs)
+        return Raffle(**defaults)
+
+    def test_manual_with_no_points_and_no_price_is_valid(self):
+        self.make().full_clean()  # must not raise
+
+    def test_points_type_without_points_award_is_invalid(self):
+        from django.core.exceptions import ValidationError
+
+        raffle = self.make(fulfillment_type='points', points_award=0)
+        with self.assertRaises(ValidationError) as ctx:
+            raffle.full_clean()
+        self.assertIn('points_award', ctx.exception.message_dict)
+
+    def test_points_type_with_points_award_is_valid(self):
+        self.make(fulfillment_type='points', points_award=500).full_clean()
+
+    def test_points_award_without_points_type_is_invalid(self):
+        from django.core.exceptions import ValidationError
+
+        raffle = self.make(fulfillment_type='manual', points_award=100)
+        with self.assertRaises(ValidationError) as ctx:
+            raffle.full_clean()
+        self.assertIn('points_award', ctx.exception.message_dict)
+        self.assertIn(
+            'Loyaltypunten', ctx.exception.message_dict['points_award'][0])
+
+    def test_shopify_type_requires_winner_price(self):
+        from django.core.exceptions import ValidationError
+
+        raffle = self.make(fulfillment_type='shopify', winner_price=None)
+        with self.assertRaises(ValidationError) as ctx:
+            raffle.full_clean()
+        self.assertIn('winner_price', ctx.exception.message_dict)
+
+    def test_shopify_type_with_zero_price_is_valid(self):
+        from decimal import Decimal
+
+        self.make(
+            fulfillment_type='shopify', winner_price=Decimal('0'),
+        ).full_clean()
+
+    def test_shopify_type_with_price_is_valid(self):
+        from decimal import Decimal
+
+        self.make(
+            fulfillment_type='shopify', winner_price=Decimal('100.00'),
+        ).full_clean()
+
+    def test_both_points_and_shopify_errors_reported_together(self):
+        from decimal import Decimal
+        from django.core.exceptions import ValidationError
+
+        raffle = self.make(
+            fulfillment_type='shopify', points_award=50, winner_price=None,
+        )
+        with self.assertRaises(ValidationError) as ctx:
+            raffle.full_clean()
+        self.assertIn('points_award', ctx.exception.message_dict)
+        self.assertIn('winner_price', ctx.exception.message_dict)
+
+
+@override_settings(STORAGES={
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+})
+class RegieRaffleCreateViewTests(TestCase):
+    """The "+ Nieuwe loterij" form on the regie page."""
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username='raffleadmin', email='raffleadmin@test.com',
+            password='adminpass123',
+        )
+        self.client.force_login(self.admin)
+        self.event = make_event(title='Create-loting Stream')
+        self.url = f'/admin/events/event/{self.event.pk}/regie/raffle/save/'
+        self.regie_url = f'/admin/events/event/{self.event.pk}/regie/'
+
+    def test_valid_manual_raffle_created(self):
+        response = self.client.post(self.url, {
+            'prize_name': 'Bierpakket', 'num_winners': '2',
+            'winner_policy': 'inherit', 'points_award': '0',
+            'fulfillment_type': 'manual', 'winner_price': '',
+        })
+        self.assertRedirects(response, self.regie_url)
+        raffle = Raffle.objects.get(event=self.event, prize_name='Bierpakket')
+        self.assertEqual(raffle.num_winners, 2)
+        self.assertEqual(raffle.fulfillment_type, 'manual')
+
+    def test_valid_points_raffle_created(self):
+        response = self.client.post(self.url, {
+            'prize_name': '500 Punten', 'num_winners': '1',
+            'winner_policy': 'exclude', 'points_award': '500',
+            'fulfillment_type': 'points', 'winner_price': '',
+        })
+        self.assertRedirects(response, self.regie_url)
+        raffle = Raffle.objects.get(event=self.event, prize_name='500 Punten')
+        self.assertEqual(raffle.points_award, 500)
+        self.assertEqual(raffle.winner_policy, 'exclude')
+
+    def test_valid_shopify_raffle_created(self):
+        response = self.client.post(self.url, {
+            'prize_name': 'Speciaalbier', 'num_winners': '1',
+            'winner_policy': 'inherit', 'points_award': '0',
+            'fulfillment_type': 'shopify', 'winner_price': '25.00',
+        })
+        self.assertRedirects(response, self.regie_url)
+        raffle = Raffle.objects.get(event=self.event, prize_name='Speciaalbier')
+        self.assertEqual(str(raffle.winner_price), '25.00')
+
+    def test_missing_prize_name_rejected(self):
+        self.client.post(self.url, {
+            'prize_name': '', 'num_winners': '1',
+            'fulfillment_type': 'manual',
+        })
+        self.assertFalse(Raffle.objects.filter(event=self.event).exists())
+
+    def test_zero_num_winners_rejected(self):
+        self.client.post(self.url, {
+            'prize_name': 'Prijs', 'num_winners': '0',
+            'fulfillment_type': 'manual',
+        })
+        self.assertFalse(Raffle.objects.filter(event=self.event).exists())
+
+    def test_points_type_without_points_award_rejected(self):
+        self.client.post(self.url, {
+            'prize_name': 'Puntenprijs', 'num_winners': '1',
+            'fulfillment_type': 'points', 'points_award': '0',
+        })
+        self.assertFalse(Raffle.objects.filter(event=self.event).exists())
+
+    def test_points_award_without_points_type_rejected(self):
+        self.client.post(self.url, {
+            'prize_name': 'Fysiek', 'num_winners': '1',
+            'fulfillment_type': 'manual', 'points_award': '50',
+        })
+        self.assertFalse(Raffle.objects.filter(event=self.event).exists())
+
+    def test_shopify_without_price_rejected(self):
+        self.client.post(self.url, {
+            'prize_name': 'Shopify-prijs', 'num_winners': '1',
+            'fulfillment_type': 'shopify', 'winner_price': '',
+        })
+        self.assertFalse(Raffle.objects.filter(event=self.event).exists())
+
+    def test_invalid_price_rejected(self):
+        self.client.post(self.url, {
+            'prize_name': 'Shopify-prijs', 'num_winners': '1',
+            'fulfillment_type': 'shopify', 'winner_price': 'abc',
+        })
+        self.assertFalse(Raffle.objects.filter(event=self.event).exists())
+
+    def test_requires_permission(self):
+        plain = make_user(99)
+        plain.is_staff = True
+        plain.save()
+        self.client.force_login(plain)
+        response = self.client.post(self.url, {
+            'prize_name': 'Geen permissie', 'num_winners': '1',
+            'fulfillment_type': 'manual',
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Raffle.objects.filter(event=self.event).exists())
+
+
+@override_settings(STORAGES={
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+})
+class RegieStatusTransitionTests(TestCase):
+    """The "Zet live" / "Beëindig event" buttons on the regie page."""
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username='statusadmin', email='statusadmin@test.com',
+            password='adminpass123',
+        )
+        self.event = make_event(title='Status Stream', status='scheduled')
+        self.regie_url = f'/admin/events/event/{self.event.pk}/regie/'
+        self.live_url = f'{self.regie_url}status/live/'
+        self.ended_url = f'{self.regie_url}status/ended/'
+
+    def test_set_live_from_scheduled(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(self.live_url)
+        self.assertRedirects(response, self.regie_url)
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.status, 'live')
+
+    def test_set_live_rejected_when_not_scheduled(self):
+        self.event.status = 'live'
+        self.event.save(update_fields=['status'])
+        self.client.force_login(self.admin)
+        self.client.post(self.live_url)
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.status, 'live')  # unchanged, no crash
+
+    def test_set_ended_from_live(self):
+        self.event.status = 'live'
+        self.event.save(update_fields=['status'])
+        self.client.force_login(self.admin)
+        response = self.client.post(self.ended_url)
+        self.assertRedirects(response, self.regie_url)
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.status, 'ended')
+
+    def test_set_ended_rejected_when_not_live(self):
+        self.client.force_login(self.admin)  # event is still 'scheduled'
+        self.client.post(self.ended_url)
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.status, 'scheduled')
+
+    def test_set_live_requires_permission(self):
+        plain = make_user(50)
+        plain.is_staff = True
+        plain.save()
+        self.client.force_login(plain)
+        response = self.client.post(self.live_url)
+        self.assertEqual(response.status_code, 403)
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.status, 'scheduled')
+
+    def test_set_live_get_rejected(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(self.live_url)
+        self.assertEqual(response.status_code, 405)
+
+
+class AuctionCloseNotificationTests(TestCase):
+    """Closing an auction with a winner sends exactly one durable
+    notification, dedupe-keyed so a re-close (double click) never
+    double-sends."""
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username='auctionadmin', email='auctionadmin@test.com',
+            password='adminpass123',
+        )
+        self.client.force_login(self.admin)
+        self.event = make_event(title='Veiling Stream')
+        self.bidder = make_user(60)
+        self.item = AuctionItem.objects.create(
+            event=self.event, title='Zeldzaam vat', starting_price='50.00',
+            status='active',
+        )
+        Bid.objects.create(item=self.item, user=self.bidder, amount=75)
+        self.url = f'/admin/events/event/{self.event.pk}/regie/auction/{self.item.pk}/close/'
+
+    def test_close_sends_one_notification_with_dedupe_key(self):
+        from unittest.mock import patch
+
+        with patch('notifications.services.send_notification') as mock_send:
+            self.client.post(self.url)
+
+        mock_send.assert_called_once()
+        _, kwargs = mock_send.call_args
+        self.assertEqual(kwargs['dedupe_key'], f'event-auction:{self.item.pk}:won')
+        self.assertIn('transactional', [kwargs.get('kind')])
+        self.assertIn('Zeldzaam vat', kwargs['body'])
+        self.assertIn('75', kwargs['body'])
+
+    def test_notification_failure_does_not_break_close(self):
+        from unittest.mock import patch
+
+        with patch(
+            'notifications.services.send_notification',
+            side_effect=RuntimeError('push down'),
+        ):
+            response = self.client.post(self.url)
+
+        # fetch_redirect_response=False: het doel is de redirect zelf, niet
+        # het renderen van de regie-pagina - dat laatste eist lokaal een
+        # staticfiles-manifest die er zonder collectstatic niet is.
+        self.assertRedirects(
+            response, f'/admin/events/event/{self.event.pk}/regie/',
+            fetch_redirect_response=False)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.status, 'sold')
+        self.assertEqual(self.item.winner_id, self.bidder.id)
+
+    def test_close_without_bids_sends_no_notification(self):
+        from unittest.mock import patch
+
+        quiet_item = AuctionItem.objects.create(
+            event=self.event, title='Stil item', starting_price='10.00',
+            status='active',
+        )
+        url = f'/admin/events/event/{self.event.pk}/regie/auction/{quiet_item.pk}/close/'
+        with patch('notifications.services.send_notification') as mock_send:
+            self.client.post(url)
+        mock_send.assert_not_called()
+
+
+class EligibleCountTests(TestCase):
+    """The "trekbaar" number in the regie header: active viewers minus
+    excluded users minus (conditionally) past winners."""
+
+    def setUp(self):
+        self.event = make_event(title='Eligible Stream')
+        self.viewers = [make_user(i) for i in range(5)]
+        for user in self.viewers:
+            EventViewer.objects.create(event=self.event, user=user)
+
+    def _eligible_count(self):
+        from django.contrib.admin.sites import AdminSite
+        from .admin import EventAdmin
+
+        return EventAdmin(Event, AdminSite())._eligible_viewer_count(self.event)
+
+    def test_all_viewers_eligible_with_no_exclusions_or_raffles(self):
+        self.assertEqual(self._eligible_count(), 5)
+
+    def test_excluded_users_are_subtracted(self):
+        self.event.excluded_users.add(self.viewers[0], self.viewers[1])
+        self.assertEqual(self._eligible_count(), 3)
+
+    def test_stale_viewer_not_counted(self):
+        set_last_seen(
+            EventViewer.objects.get(event=self.event, user=self.viewers[0]),
+            timezone.now() - timedelta(seconds=PRESENCE_WINDOW_SECONDS + 10),
+        )
+        self.assertEqual(self._eligible_count(), 4)
+
+    def test_past_winners_subtracted_when_first_pending_raffle_excludes(self):
+        raffle = Raffle.objects.create(
+            event=self.event, prize_name='Eerste prijs', num_winners=1,
+            winner_policy='exclude',
+        )
+        RaffleWinner.objects.create(raffle=raffle, user=self.viewers[0])
+        # A second, still-pending raffle exists; the FIRST pending raffle's
+        # policy is what governs the header estimate.
+        self.assertEqual(self._eligible_count(), 4)
+
+    def test_past_winners_not_subtracted_when_first_pending_raffle_allows(self):
+        raffle = Raffle.objects.create(
+            event=self.event, prize_name='Finale', num_winners=1,
+            winner_policy='allow',
+        )
+        RaffleWinner.objects.create(raffle=raffle, user=self.viewers[0])
+        self.assertEqual(self._eligible_count(), 5)
+
+    def test_no_viewers_returns_zero_without_querying_exclusions(self):
+        EventViewer.objects.all().delete()
+        self.assertEqual(self._eligible_count(), 0)
+
+
+class RegieExcludeSearchTests(TestCase):
+    """GET typeahead backing the exclusion picker."""
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username='searchadmin', email='searchadmin@test.com',
+            password='adminpass123',
+        )
+        self.client.force_login(self.admin)
+        self.event = make_event(title='Search Stream')
+        self.url = f'/admin/events/event/{self.event.pk}/regie/exclude/search/'
+
+        self.jeroen = make_user(70)
+        self.jeroen.first_name = 'Jeroen'
+        self.jeroen.last_name = 'Bakker'
+        self.jeroen.save()
+        self.jeroen2 = make_user(71)
+        self.jeroen2.first_name = 'Jeroen'
+        self.jeroen2.last_name = 'Visser'
+        self.jeroen2.save()
+
+    def test_query_too_short_returns_no_matches(self):
+        response = self.client.get(self.url, {'q': 'j'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['matches'], [])
+
+    def test_single_match_by_last_name(self):
+        response = self.client.get(self.url, {'q': 'Bakker'})
+        data = response.json()
+        self.assertEqual(len(data['matches']), 1)
+        self.assertEqual(data['matches'][0]['email'], self.jeroen.email)
+        self.assertNotEqual(data['matches'][0]['email_masked'], self.jeroen.email)
+        self.assertIn('@', data['matches'][0]['email_masked'])
+
+    def test_multiple_matches_by_first_name(self):
+        response = self.client.get(self.url, {'q': 'Jeroen'})
+        data = response.json()
+        emails = {m['email'] for m in data['matches']}
+        self.assertEqual(emails, {self.jeroen.email, self.jeroen2.email})
+
+    def test_no_matches_for_unknown_query(self):
+        response = self.client.get(self.url, {'q': 'onvindbaar'})
+        data = response.json()
+        self.assertEqual(data['matches'], [])
+
+    def test_requires_permission(self):
+        plain = make_user(72)
+        plain.is_staff = True
+        plain.save()
+        self.client.force_login(plain)
+        response = self.client.get(self.url, {'q': 'Jeroen'})
+        self.assertEqual(response.status_code, 403)
+
+    def test_results_capped_at_ten(self):
+        for i in range(80, 95):
+            u = make_user(i)
+            u.first_name = 'Veel'
+            u.save()
+        response = self.client.get(self.url, {'q': 'Veel'})
+        data = response.json()
+        self.assertLessEqual(len(data['matches']), 10)
