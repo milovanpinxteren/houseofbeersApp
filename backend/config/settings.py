@@ -286,6 +286,15 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'fulfillment.tasks.send_pickup_reminders',
         'schedule': crontab(minute=10),  # every hour at :10
     },
+    # Weekly "afhalen dit weekend?" poll. Hourly, but only acts on
+    # Wednesday from fulfillment.tasks.POLL_SEND_HOUR (12:00 local)
+    # onwards - the Python gate does the day/time check, this just has to
+    # not collide with another :-something slot. hob pushes the week's
+    # audience shortly before noon.
+    'pickup-poll': {
+        'task': 'fulfillment.tasks.send_pickup_poll',
+        'schedule': crontab(minute=20),  # every hour at :20
+    },
     # Retires push subscriptions that the push service reports as gone.
     'prune-push-subscriptions': {
         'task': 'notifications.tasks.prune_push_subscriptions',

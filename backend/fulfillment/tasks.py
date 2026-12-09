@@ -169,3 +169,126 @@ def send_pickup_reminders():
     if sent:
         logger.info(f"Pickup reminders: {sent} sent for {tomorrow}")
     return {'date': tomorrow.isoformat(), 'sent': sent}
+
+
+# Wednesday by date.weekday() (Monday=0 ... Sunday=6) — NOT the same
+# numbering cron/crontab() uses; irrelevant here since the beat entry runs
+# hourly and this Python gate does the actual day/time check.
+POLL_WEEKDAY = 2
+POLL_SEND_HOUR = 12
+
+
+@shared_task(ignore_result=True)
+def send_pickup_poll():
+    """
+    Hourly: from Wednesday POLL_SEND_HOUR (noon) local onwards, nudge every
+    member hob flagged as currently having an open pickup order to RSVP for
+    this coming weekend - unless they already have an active RSVP for one
+    of this weekend's offered days, or already got this week's poll.
+
+    The audience (Shopify customer ids) is computed weekly by hob and
+    pushed via the service API shortly before noon (PickupPollAudience,
+    keyed by ISO week - see fulfillment/services/poll.py); this task only
+    resolves those ids to app users and sends. Like the day-before
+    reminder, it only sends a message - it never touches the Shopify
+    queue, and it never creates or modifies any RSVP.
+    """
+    now = _local_now()
+    if now.weekday() != POLL_WEEKDAY or now.hour < POLL_SEND_HOUR:
+        return {'skipped': 'not Wednesday noon'}
+
+    iso_year, iso_week_num, _ = now.date().isocalendar()
+    iso_week = f"{iso_year}-W{iso_week_num:02d}"
+
+    from fulfillment.models import PickupPollAudience, PickupRSVP
+
+    audience = PickupPollAudience.objects.filter(iso_week=iso_week).first()
+    if audience is None:
+        logger.info(f"Pickup poll: no audience pushed yet for {iso_week}")
+        return {'skipped': 'no audience for this week'}
+
+    from fulfillment.views import get_offered_days
+
+    offered = get_offered_days()
+    # "This weekend" = whatever offered days still fall within the rest of
+    # the current calendar week (today is Wednesday, so that's at most
+    # Thu-Sun). Bounding on the calendar week rather than hardcoding
+    # Friday/Saturday keeps this working if the schedule ever changes.
+    week_end = now.date() + timedelta(days=6 - now.weekday())
+    weekend_dates = [d['date'] for d in offered if d['date'] <= week_end]
+
+    if not weekend_dates:
+        logger.info(
+            f"Pickup poll {iso_week}: no offered days this weekend "
+            f"(closures?); nothing sent"
+        )
+        return {'skipped': 'no offered days this weekend'}
+
+    ids = [str(i) for i in audience.shopify_customer_ids]
+    from users.models import User
+
+    users = list(User.objects.filter(shopify_customer_id__in=ids))
+    matched_ids = {u.shopify_customer_id for u in users}
+    unmatched_ids = len(set(ids) - matched_ids)
+
+    rsvp_user_ids = set(
+        PickupRSVP.objects.filter(
+            status=PickupRSVP.STATUS_ACTIVE,
+            date__in=weekend_dates,
+            user__in=users,
+        ).values_list('user_id', flat=True)
+    )
+
+    key_for = {u.id: f'pickup:poll:{u.id}:{iso_week}' for u in users}
+    from notifications.models import NotificationDelivery
+
+    already_sent = set(
+        NotificationDelivery.objects.filter(
+            dedupe_key__in=key_for.values(), sent_at__isnull=False,
+        ).values_list('dedupe_key', flat=True)
+    )
+
+    sent = skipped_rsvp = skipped_dedupe = 0
+    from notifications.services import send_notification
+
+    for user in users:
+        if user.id in rsvp_user_ids:
+            skipped_rsvp += 1
+            continue
+        if key_for[user.id] in already_sent:
+            skipped_dedupe += 1
+            continue
+        try:
+            send_notification(
+                user,
+                kind='announcement',
+                title='Afhalen dit weekend?',
+                body=(
+                    'Geef door of en wanneer je je bestelling komt ophalen. '
+                    'Dat helpt ons met inpakken.'
+                ),
+                data={'url': '/pickup'},
+                dedupe_key=key_for[user.id],
+                # Never email this one: it's a weekly nudge, not something
+                # worth an inbox, and push is skipped silently for members
+                # without a subscription - see KIND_POLICY/EMAIL_NEVER in
+                # notifications/services.py.
+                email_policy='never',
+            )
+            sent += 1
+        except Exception:
+            # One broken recipient must not stop the rest; the dedupe key
+            # lets next week's run (or a retry) pick up anyone missed.
+            logger.exception(f"Pickup poll failed for user {user.id} ({iso_week})")
+
+    logger.info(
+        f"Pickup poll {iso_week}: sent={sent} skipped_rsvp={skipped_rsvp} "
+        f"skipped_dedupe={skipped_dedupe} unmatched_ids={unmatched_ids}"
+    )
+    return {
+        'iso_week': iso_week,
+        'sent': sent,
+        'skipped_rsvp': skipped_rsvp,
+        'skipped_dedupe': skipped_dedupe,
+        'unmatched_ids': unmatched_ids,
+    }

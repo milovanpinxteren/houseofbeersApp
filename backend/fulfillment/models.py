@@ -144,3 +144,4 @@ class PickupActionLog(models.Model):
 
 
 from .models_missed import *  # noqa
+from .models_poll import *  # noqa
