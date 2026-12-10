@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, useWindowDimensions } from 'react-native';
 import { Link, router } from 'expo-router';
 import { requestPasswordReset } from '../../src/api/auth';
 import { useLanguage } from '../../src/context/LanguageContext';
@@ -13,6 +13,11 @@ export default function ForgotPasswordScreen() {
   const [errorMessage, setErrorMessage] = useState('');
   // Subscribe so the screen re-renders when the language changes.
   useLanguage();
+  // Desktop visitors can land here from the Shopify account icon too. Cap
+  // the column above 900px instead of letting it stretch the full browser
+  // window; useWindowDimensions keeps it reactive to a live resize.
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
 
   async function handleSubmit() {
     setErrorMessage('');
@@ -37,7 +42,7 @@ export default function ForgotPasswordScreen() {
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isDesktop && styles.containerDesktop]}>
       <View style={styles.header}>
         <Text style={styles.title}>House of Beers</Text>
         <Text style={styles.subtitle}>{t('auth.forgotSubtitle')}</Text>
@@ -68,6 +73,8 @@ export default function ForgotPasswordScreen() {
           onChangeText={setEmail}
           keyboardType="email-address"
           autoCapitalize="none"
+          returnKeyType="done"
+          onSubmitEditing={handleSubmit}
         />
 
         <TouchableOpacity
@@ -98,6 +105,16 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     justifyContent: 'center',
     backgroundColor: colors.background,
+  },
+  containerDesktop: {
+    // ≥900px = desktop. Cap the form into a composed column instead of
+    // letting it stretch across the browser window, with extra breathing
+    // room top and bottom since justifyContent center alone isn't generous
+    // enough on a tall viewport.
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    paddingVertical: spacing.xl + spacing.lg,
   },
   header: {
     marginBottom: spacing.xl,

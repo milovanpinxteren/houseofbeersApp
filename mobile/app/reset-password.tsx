@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, useWindowDimensions } from 'react-native';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { confirmPasswordReset } from '../src/api/auth';
@@ -21,6 +21,12 @@ export default function ResetPasswordScreen() {
   const [errorMessage, setErrorMessage] = useState('');
   // Subscribe so the screen re-renders when the language changes.
   useLanguage();
+  // This is THE reset form (see app/CLAUDE.md note on this file) and reset
+  // emails get opened on whatever device is at hand, laptop included. Cap
+  // the column above 900px instead of letting it stretch the full browser
+  // window; useWindowDimensions keeps it reactive to a live resize.
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
 
   useEffect(() => {
     if (!uid || !token) {
@@ -77,7 +83,7 @@ export default function ResetPasswordScreen() {
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isDesktop && styles.containerDesktop]}>
       {/* Localized header title (overrides the static fallback in app/_layout.tsx) */}
       <Stack.Screen options={{ title: t('auth.resetPasswordTitle') }} />
       <View style={styles.header}>
@@ -112,6 +118,7 @@ export default function ResetPasswordScreen() {
                 autoCapitalize="none"
                 autoComplete="new-password"
                 textContentType="newPassword"
+                returnKeyType="next"
               />
               <TouchableOpacity
                 style={styles.eyeButton}
@@ -137,6 +144,8 @@ export default function ResetPasswordScreen() {
                 autoCapitalize="none"
                 autoComplete="new-password"
                 textContentType="newPassword"
+                returnKeyType="done"
+                onSubmitEditing={handleSubmit}
               />
             </View>
 
@@ -162,6 +171,16 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     justifyContent: 'center',
     backgroundColor: colors.background,
+  },
+  containerDesktop: {
+    // ≥900px = desktop. Cap the form into a composed column instead of
+    // letting it stretch across the browser window, with extra breathing
+    // room top and bottom since justifyContent center alone isn't generous
+    // enough on a tall viewport.
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    paddingVertical: spacing.xl + spacing.lg,
   },
   header: {
     marginBottom: spacing.xl,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, useWindowDimensions } from 'react-native';
 import { Link, router } from 'expo-router';
 import { useAuth } from '../../src/context/AuthContext';
 import { useLanguage } from '../../src/context/LanguageContext';
@@ -29,6 +29,12 @@ export default function RegisterScreen() {
   const [errorMessage, setErrorMessage] = useState('');
   const { register } = useAuth();
   const { language } = useLanguage();
+  // Desktop visitors land here straight from the Shopify account icon. The
+  // maxWidth below already caps the column at every width (harmless on
+  // phones, since the window is narrower than 480 anyway); this breakpoint
+  // only adds the extra vertical breathing room desktop needs.
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
 
   // Pre-fill from the QR capture. The field stays hidden for everyone else:
   // registration is the app's most important funnel and an input almost
@@ -127,7 +133,7 @@ export default function RegisterScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.scrollContainer}>
-      <View style={styles.container}>
+      <View style={[styles.container, isDesktop && styles.containerDesktop]}>
         <View style={styles.header}>
           <Text style={styles.title}>House of Beers</Text>
           <Text style={styles.subtitle}>{t('auth.register')}</Text>
@@ -263,6 +269,12 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 480,
     alignSelf: 'center',
+  },
+  containerDesktop: {
+    // ≥900px = desktop. The maxWidth above already holds at every width;
+    // this only adds extra top/bottom breathing room so the denser
+    // registration form doesn't sit flush with the window edges.
+    paddingVertical: spacing.xl + spacing.lg,
   },
   header: {
     marginBottom: spacing.xl,

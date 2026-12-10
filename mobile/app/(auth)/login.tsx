@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, useWindowDimensions } from 'react-native';
 import { Link, router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
@@ -17,6 +17,12 @@ export default function LoginScreen() {
   const [errorMessage, setErrorMessage] = useState('');
   const { login } = useAuth();
   const { language } = useLanguage();
+  // Desktop visitors land here straight from the Shopify account icon, so the
+  // form needs its own composed layout above 900px instead of stretching to
+  // fill the browser window. useWindowDimensions (not the module-scope
+  // Dimensions.get used elsewhere) keeps this reactive to a live resize.
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
 
   async function handleLogin() {
     setErrorMessage('');
@@ -41,7 +47,7 @@ export default function LoginScreen() {
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isDesktop && styles.containerDesktop]}>
       <View style={styles.header}>
         <Text style={styles.title}>House of Beers</Text>
         <Text style={styles.subtitle}>{t('home.welcome')}</Text>
@@ -64,6 +70,7 @@ export default function LoginScreen() {
           autoCapitalize="none"
           autoComplete="email"
           textContentType="username"
+          returnKeyType="next"
         />
         <View style={styles.passwordRow}>
           <TextInput
@@ -76,6 +83,8 @@ export default function LoginScreen() {
             autoCapitalize="none"
             autoComplete="current-password"
             textContentType="password"
+            returnKeyType="done"
+            onSubmitEditing={handleLogin}
           />
           <TouchableOpacity
             style={styles.eyeButton}
@@ -124,6 +133,16 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     justifyContent: 'center',
     backgroundColor: colors.background,
+  },
+  containerDesktop: {
+    // ≥900px = desktop. Cap the form into a composed column instead of
+    // letting it stretch across the browser window, with extra breathing
+    // room top and bottom since justifyContent center alone isn't generous
+    // enough on a tall viewport.
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    paddingVertical: spacing.xl + spacing.lg,
   },
   header: {
     marginBottom: spacing.xl,
