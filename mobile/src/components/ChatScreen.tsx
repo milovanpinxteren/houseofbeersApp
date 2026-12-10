@@ -129,27 +129,64 @@ export default function ChatScreen({
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     try {
-      const data = await fetchMessages(1);
       const prevIds = new Set(messagesRef.current.map(m => m.id));
-      const newFromOthers = data.results.filter(
+      let data = await fetchMessages(1);
+      let fetchedPages: ChatMessage[] = data.results;
+
+      // Page 1 is only the newest 30. If more than that landed between two
+      // 10s polls, page 1 alone may not reach back far enough to overlap
+      // with what we already have — that would otherwise leave a permanent
+      // gap of messages that are never fetched. Keep paging forward (capped)
+      // until the fetched range overlaps with known ids.
+      if (isPolling && messagesRef.current.length > 0 && fetchedPages.length > 0) {
+        // Page-NUMBER pagination, newest-first: if new messages arrive
+        // between two of these sequential requests, the whole window shifts
+        // and the next page can re-return an id we already have from the
+        // previous page. Dedupe as we accumulate — keep the first (earlier
+        // fetched, fresher-window) occurrence — so the merge below never
+        // sees the same id twice.
+        const fetchedIds = new Set(fetchedPages.map(m => m.id));
+        let pageCount = 1;
+        let hasOverlap = fetchedPages.some(m => prevIds.has(m.id));
+        while (!hasOverlap && data.next && pageCount < 5) {
+          pageCount += 1;
+          data = await fetchMessages(pageCount);
+          const fresh = data.results.filter(m => !fetchedIds.has(m.id));
+          fresh.forEach(m => fetchedIds.add(m.id));
+          fetchedPages = [...fetchedPages, ...fresh];
+          hasOverlap = data.results.some(m => prevIds.has(m.id));
+        }
+      }
+
+      const newFromOthers = fetchedPages.filter(
         m => !prevIds.has(m.id) && m.sender_id !== user?.id
       ).length;
-      const hadNew = data.results.some(m => !prevIds.has(m.id));
+      const hadNew = fetchedPages.some(m => !prevIds.has(m.id));
       setMessages(prev => {
         let next: ChatMessage[];
         if (isPolling && prev.length > 0) {
-          if (data.results.length === 0) return prev;
-          // Merge: page 1 replaces the newest window (picks up new messages,
-          // reaction changes, and drops messages deleted within it); keep
-          // older messages — and negative-id optimistic temps — below it.
-          const minId = Math.min(...data.results.map(m => m.id));
-          const pageIds = new Set(data.results.map(m => m.id));
-          next = [
-            ...data.results,
-            ...prev.filter(m => m.id < minId && !pageIds.has(m.id)),
-          ];
+          if (fetchedPages.length === 0) return prev;
+          const fetchedIds = new Set(fetchedPages.map(m => m.id));
+          const hasOverlap = prev.some(m => fetchedIds.has(m.id));
+          if (hasOverlap) {
+            // The fetched pages reach back into what we already had: within
+            // that id range the server is authoritative (picks up new
+            // messages, reaction changes, and drops messages deleted within
+            // it); keep older messages — and negative-id optimistic temps —
+            // below it.
+            const minId = Math.min(...fetchedPages.map(m => m.id));
+            next = [
+              ...fetchedPages,
+              ...prev.filter(m => m.id < minId && !fetchedIds.has(m.id)),
+            ];
+          } else {
+            // Gap wider than the paging cap: give up trying to splice and
+            // reset to what the server returned, keeping only not-yet-acked
+            // optimistic sends (negative temp ids) below it.
+            next = [...fetchedPages, ...prev.filter(m => m.id < 0)];
+          }
         } else {
-          next = data.results;
+          next = fetchedPages;
         }
         // In-flight reaction toggles win over the (possibly stale) poll data.
         if (pendingReactionsRef.current.size > 0) {

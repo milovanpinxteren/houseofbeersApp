@@ -22,14 +22,21 @@ interface MessageComposerProps {
  * deliberately not an external picker dependency. Emoji append at the end of
  * the draft — RN cursor tracking isn't worth the complexity here.
  */
+// Counter only appears this close to the limit — subtle, not a constant nag.
+const COUNTER_THRESHOLD = 50;
+
 export function MessageComposer({
   value, onChangeText, onSend, sending, maxLength = 500, placeholder,
 }: MessageComposerProps) {
   const [showEmoji, setShowEmoji] = useState(false);
   const canSend = !!value.trim() && !sending;
+  const remaining = maxLength - value.length;
 
   return (
     <View style={styles.wrap}>
+      {remaining <= COUNTER_THRESHOLD && (
+        <Text style={styles.charCount}>{remaining}</Text>
+      )}
       {showEmoji && (
         <ScrollView style={styles.emojiStrip} keyboardShouldPersistTaps="always">
           {COMPOSER_EMOJI.map((section) => (
@@ -121,6 +128,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   emojiGlyph: { fontSize: 26 },
+  charCount: {
+    color: colors.textMuted,
+    fontSize: 11,
+    textAlign: 'right',
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.xs,
+  },
   inputBar: {
     flexDirection: 'row',
     alignItems: 'flex-end',

@@ -689,8 +689,10 @@ export default {
     chats: 'Chats',
     browseGroups: 'Groepen bekijken',
     joinGroup: 'Deelnemen',
+    joinError: 'Deelnemen aan de groep is niet gelukt. Probeer het opnieuw.',
     leaveGroup: 'Groep verlaten',
     leaveGroupConfirm: 'Weet je zeker dat je deze groep wilt verlaten?',
+    leaveError: 'Groep verlaten is niet gelukt. Probeer het opnieuw.',
     groupMembers: 'Leden',
     groupInfo: 'Groepsinfo',
     noGroups: 'Nog geen groepen',
@@ -710,6 +712,7 @@ export default {
     loadError: 'Community laden mislukt',
     postError: 'Bericht plaatsen mislukt',
     messageError: 'Bericht versturen mislukt',
+    likeError: 'Like kon niet worden opgeslagen. Probeer het opnieuw.',
 
     // Forum (Suggesties)
     forum: 'Forum',
@@ -722,6 +725,7 @@ export default {
     suggestionTagPlaceholder: 'bijv. brouwerij, IPA, evenement',
     submitSuggestion: 'Versturen',
     suggestionError: 'Suggestie aanmaken mislukt',
+    voteError: 'Stem kon niet worden opgeslagen. Probeer het opnieuw.',
     deleteSuggestion: 'Suggestie Verwijderen',
     deleteSuggestionConfirm: 'Weet je zeker dat je deze suggestie wilt verwijderen?',
     noSuggestions: 'Nog geen suggesties',

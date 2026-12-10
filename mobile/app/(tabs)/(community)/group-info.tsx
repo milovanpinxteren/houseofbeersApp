@@ -6,12 +6,13 @@ import { useLanguage } from '../../../src/context/LanguageContext';
 import { t } from '../../../src/i18n';
 import { colors, spacing, fonts, type } from '../../../src/theme/colors';
 import {
-  Screen, Card, ListItem, SectionHeader, Button, EmptyState, Skeleton,
+  Screen, Card, ListItem, SectionHeader, Button, EmptyState, Skeleton, useToast,
 } from '../../../src/components/ui';
 import { getGroupDetail, leaveGroup, GroupDetail } from '../../../src/api/community';
 
 export default function GroupInfoScreen() {
   const { language } = useLanguage();
+  const { showToast } = useToast();
   const { groupId } = useLocalSearchParams<{ groupId: string }>();
   const gId = parseInt(groupId || '0', 10);
   const [group, setGroup] = useState<GroupDetail | null>(null);
@@ -30,7 +31,12 @@ export default function GroupInfoScreen() {
       { text: t('cancel'), style: 'cancel' },
       { text: t('community.leaveGroup'), style: 'destructive', onPress: async () => {
         // Go back to the community tab root — the group chat behind us is now inaccessible.
-        try { await leaveGroup(gId); router.replace('/(tabs)/community'); } catch {}
+        try {
+          await leaveGroup(gId);
+          router.replace('/(tabs)/community');
+        } catch {
+          showToast(t('community.leaveError'), 'error');
+        }
       }},
     ]);
   };

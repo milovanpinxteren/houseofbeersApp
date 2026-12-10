@@ -32,6 +32,17 @@ class UsageEvent(models.Model):
         ('community_group_join', 'Join Group'),
         ('community_group_leave', 'Leave Group'),
         ('community_group_message', 'Group Message'),
+        ('community_message_reaction', 'React to DM Message'),
+        ('community_group_message_reaction', 'React to Group Message'),
+        ('community_suggestion', 'Create Suggestion'),
+        ('community_suggestion_vote', 'Vote on Suggestion'),
+        ('community_suggestion_comment', 'Comment on Suggestion'),
+        ('event_join', 'Join Livestream Event'),
+        ('event_chat', 'Livestream Chat Message'),
+        ('event_chat_reaction', 'React to Livestream Chat'),
+        ('event_bid', 'Place Auction Bid'),
+        ('pickup_rsvp', 'Pickup RSVP'),
+        ('pickup_rsvp_cancel', 'Cancel Pickup RSVP'),
     ]
 
     user = models.ForeignKey(
@@ -41,7 +52,7 @@ class UsageEvent(models.Model):
         blank=True,
         related_name='usage_events',
     )
-    event_type = models.CharField(max_length=30, choices=EVENT_TYPES, db_index=True)
+    event_type = models.CharField(max_length=64, choices=EVENT_TYPES, db_index=True)
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
     metadata = models.JSONField(default=dict, blank=True)
 

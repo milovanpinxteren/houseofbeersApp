@@ -4,7 +4,7 @@ Both the community views and the events poll/chat views go through these two
 functions, so the aggregation shape ({emoji: count} + the caller's own list)
 is defined exactly once.
 """
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Count
 
 from .models import ALLOWED_REACTIONS, MessageReaction
@@ -47,13 +47,14 @@ def toggle_reaction(fk_name, message, user, emoji):
     even when empty. Caller must have validated the emoji and permissions.
     """
     kwargs = {fk_name: message, 'user': user, 'emoji': emoji}
-    try:
-        reaction, created = MessageReaction.objects.get_or_create(**kwargs)
-    except IntegrityError:
-        # Lost a race with an identical toggle — the row exists now.
-        reaction, created = MessageReaction.objects.get(**kwargs), False
-    if not created:
-        reaction.delete()
+    with transaction.atomic():
+        try:
+            reaction, created = MessageReaction.objects.get_or_create(**kwargs)
+        except IntegrityError:
+            # Lost a race with an identical toggle — the row exists now.
+            reaction, created = MessageReaction.objects.get(**kwargs), False
+        if not created:
+            reaction.delete()
 
     state = reaction_map(fk_name, [message.id], user).get(
         message.id, {'reactions': {}, 'mine': []}

@@ -314,7 +314,15 @@ export async function markConversationRead(conversationId: number): Promise<void
   await apiFetch(`/community/conversations/${conversationId}/read/`, { method: 'POST' });
 }
 
-export async function getUnreadCount(): Promise<{ unread_count: number }> {
+export interface UnreadCountResponse {
+  /** Combined DM + group total. */
+  unread_count: number;
+  /** Optional breakdown — may be absent on older backend responses. */
+  dm_unread?: number;
+  group_unread?: number;
+}
+
+export async function getUnreadCount(): Promise<UnreadCountResponse> {
   return apiFetch('/community/unread-count/');
 }
 

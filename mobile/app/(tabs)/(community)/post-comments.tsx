@@ -14,6 +14,10 @@ import { Avatar } from '../../../src/components/chat';
 import { getComments, addComment, deleteComment, editComment, Comment } from '../../../src/api/community';
 import { timeAgo } from '../../../src/utils/timeAgo';
 
+// Counter only appears this close to the limit — subtle, not a constant nag.
+const CHAR_COUNTER_THRESHOLD = 50;
+const COMMENT_MAX_LENGTH = 500;
+
 export default function PostCommentsScreen() {
   const { language } = useLanguage();
   const { user } = useAuth();
@@ -60,7 +64,9 @@ export default function PostCommentsScreen() {
       }
       setText('');
       setReplyingTo(null);
-    } catch {} finally { setIsSending(false); }
+    } catch {
+      showToast(t('community.commentError'), 'error');
+    } finally { setIsSending(false); }
   };
 
   const handleDelete = (commentId: number, parentId?: number | null) => {
@@ -148,10 +154,13 @@ export default function PostCommentsScreen() {
                 value={editText}
                 onChangeText={setEditText}
                 multiline
-                maxLength={500}
+                maxLength={COMMENT_MAX_LENGTH}
                 placeholderTextColor={colors.textMuted}
                 autoFocus
               />
+              {COMMENT_MAX_LENGTH - editText.length <= CHAR_COUNTER_THRESHOLD && (
+                <Text style={styles.charCount}>{COMMENT_MAX_LENGTH - editText.length}</Text>
+              )}
               <View style={styles.editActions}>
                 <Button label={t('cancel')} variant="ghost" size="sm" onPress={() => setEditing(null)} />
                 <Button label={t('save')} size="sm" onPress={handleSaveEdit} loading={isSavingEdit} disabled={!editText.trim()} />
@@ -238,9 +247,12 @@ export default function PostCommentsScreen() {
         </View>
       )}
 
+      {COMMENT_MAX_LENGTH - text.length <= CHAR_COUNTER_THRESHOLD && (
+        <Text style={styles.charCount}>{COMMENT_MAX_LENGTH - text.length}</Text>
+      )}
       <View style={styles.inputBar}>
         <TextInput style={styles.textInput} placeholder={replyingTo ? t('community.reply') + '...' : t('community.addComment')}
-          placeholderTextColor={colors.textMuted} value={text} onChangeText={setText} maxLength={500} multiline />
+          placeholderTextColor={colors.textMuted} value={text} onChangeText={setText} maxLength={COMMENT_MAX_LENGTH} multiline />
         <Pressable
           style={({ pressed }) => [
             styles.sendBtn,
@@ -284,6 +296,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   editActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.sm },
+  charCount: { color: colors.textMuted, fontSize: 11, textAlign: 'right', paddingHorizontal: spacing.md, marginTop: 2 },
   replyBtn: {
     fontFamily: fonts.heading,
     fontSize: 11,

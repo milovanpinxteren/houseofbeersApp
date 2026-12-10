@@ -684,8 +684,10 @@ export default {
     chats: 'Chats',
     browseGroups: 'Browse Groups',
     joinGroup: 'Join',
+    joinError: 'Could not join the group. Please try again.',
     leaveGroup: 'Leave Group',
     leaveGroupConfirm: 'Are you sure you want to leave this group?',
+    leaveError: 'Could not leave the group. Please try again.',
     groupMembers: 'Members',
     groupInfo: 'Group Info',
     noGroups: 'No groups yet',
@@ -705,6 +707,7 @@ export default {
     loadError: 'Failed to load community data',
     postError: 'Failed to create post',
     messageError: 'Failed to send message',
+    likeError: 'Could not update your like. Please try again.',
 
     // Forum (Suggestions)
     forum: 'Forum',
@@ -717,6 +720,7 @@ export default {
     suggestionTagPlaceholder: 'e.g. brewery, IPA, event',
     submitSuggestion: 'Submit',
     suggestionError: 'Failed to create suggestion',
+    voteError: 'Could not update your vote. Please try again.',
     deleteSuggestion: 'Delete Suggestion',
     deleteSuggestionConfirm: 'Are you sure you want to delete this suggestion?',
     noSuggestions: 'No suggestions yet',

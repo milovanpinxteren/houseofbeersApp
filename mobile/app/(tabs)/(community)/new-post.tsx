@@ -12,6 +12,9 @@ import { Button, Card, ContentColumn, useToast } from '../../../src/components/u
 import { createPost } from '../../../src/api/community';
 import { getFavorites } from '../../../src/api/recommendations';
 
+// Counter only appears this close to the limit — subtle, not a constant nag.
+const CHAR_COUNTER_THRESHOLD = 50;
+
 interface BeerAttachment {
   beer_id: string;
   beer_title: string;
@@ -118,7 +121,9 @@ export default function NewPostScreen() {
           maxLength={1000}
           autoFocus
         />
-        <Text style={styles.charCount}>{content.length}/1000</Text>
+        {content.length >= 1000 - CHAR_COUNTER_THRESHOLD && (
+          <Text style={styles.charCount}>{1000 - content.length}</Text>
+        )}
 
         {/* Attached beer */}
         {beer && (

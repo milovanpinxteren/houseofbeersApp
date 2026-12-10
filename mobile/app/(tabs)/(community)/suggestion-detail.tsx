@@ -20,6 +20,11 @@ import {
 import { timeAgo } from '../../../src/utils/timeAgo';
 import { Avatar } from '../../../src/components/chat';
 
+// Counter only appears this close to the limit — subtle, not a constant nag.
+const CHAR_COUNTER_THRESHOLD = 50;
+const SUGGESTION_CONTENT_MAX_LENGTH = 1000;
+const COMMENT_MAX_LENGTH = 500;
+
 const STATUS_COLORS: Record<string, string> = {
   open: colors.primary,
   planned: colors.warning,
@@ -233,10 +238,13 @@ export default function SuggestionDetailScreen() {
                   value={editContent}
                   onChangeText={setEditContent}
                   multiline
-                  maxLength={1000}
+                  maxLength={SUGGESTION_CONTENT_MAX_LENGTH}
                   placeholder={t('community.suggestionContentPlaceholder')}
                   placeholderTextColor={colors.textMuted}
                 />
+                {SUGGESTION_CONTENT_MAX_LENGTH - editContent.length <= CHAR_COUNTER_THRESHOLD && (
+                  <Text style={styles.charCount}>{SUGGESTION_CONTENT_MAX_LENGTH - editContent.length}</Text>
+                )}
                 <View style={styles.editActions}>
                   <Button label={t('cancel')} variant="ghost" size="sm" onPress={() => setIsEditingSuggestion(false)} />
                   <Button
@@ -329,10 +337,13 @@ export default function SuggestionDetailScreen() {
                     value={editCommentText}
                     onChangeText={setEditCommentText}
                     multiline
-                    maxLength={500}
+                    maxLength={COMMENT_MAX_LENGTH}
                     placeholderTextColor={colors.textMuted}
                     autoFocus
                   />
+                  {COMMENT_MAX_LENGTH - editCommentText.length <= CHAR_COUNTER_THRESHOLD && (
+                    <Text style={styles.charCount}>{COMMENT_MAX_LENGTH - editCommentText.length}</Text>
+                  )}
                   <View style={styles.editActions}>
                     <Button label={t('cancel')} variant="ghost" size="sm" onPress={() => setEditingCommentId(null)} />
                     <Button label={t('save')} size="sm" onPress={handleSaveComment} loading={isSavingComment} disabled={!editCommentText.trim()} />
@@ -367,6 +378,9 @@ export default function SuggestionDetailScreen() {
       />
 
       {/* Comment input */}
+      {COMMENT_MAX_LENGTH - commentText.length <= CHAR_COUNTER_THRESHOLD && (
+        <Text style={styles.charCount}>{COMMENT_MAX_LENGTH - commentText.length}</Text>
+      )}
       <View style={styles.inputBar}>
         <TextInput
           style={styles.textInput}
@@ -374,7 +388,7 @@ export default function SuggestionDetailScreen() {
           placeholderTextColor={colors.textMuted}
           value={commentText}
           onChangeText={setCommentText}
-          maxLength={500}
+          maxLength={COMMENT_MAX_LENGTH}
           multiline
         />
         <TouchableOpacity
@@ -472,6 +486,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   editActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.sm },
+  charCount: { color: colors.textMuted, fontSize: 11, textAlign: 'right', marginTop: 2 },
   votePill: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -220,8 +220,10 @@ function FeedTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
     try {
       const result = await toggleLike(postId);
       setPosts(prev => prev.map(p => p.id === postId ? { ...p, is_liked: result.liked, like_count: result.like_count } : p));
-    } catch {}
-  }, []);
+    } catch {
+      showToast(t('community.likeError'), 'error');
+    }
+  }, [showToast]);
 
   const handleDelete = useCallback((postId: number) => {
     Alert.alert(t('community.deletePost'), t('community.deletePostConfirm'), [
@@ -523,8 +525,10 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
       setSuggestions(prev => prev.map(s =>
         s.id === id ? { ...s, is_voted: result.voted, vote_count: result.vote_count } : s
       ));
-    } catch {}
-  }, []);
+    } catch {
+      showToast(t('community.voteError'), 'error');
+    }
+  }, [showToast]);
 
   const handleDelete = useCallback((id: number) => {
     Alert.alert(t('community.deleteSuggestion'), t('community.deleteSuggestionConfirm'), [
@@ -705,10 +709,30 @@ export default function CommunityScreen() {
           ))}
         </View>
 
-        {activeTab === 'feed' && <FeedTab userId={user?.id ?? 0} isStaff={isStaff} />}
-        {activeTab === 'groups' && <GroupsTab />}
-        {activeTab === 'chats' && <ChatsTab userId={user?.id ?? 0} />}
-        {activeTab === 'forum' && <ForumTab userId={user?.id ?? 0} isStaff={isStaff} />}
+        {/*
+          All four sub-tabs stay mounted; only the active one is visible
+          (display:none on the rest). Switching sub-tabs is then instant and
+          keeps scroll position + loaded pages, instead of unmounting and
+          refetching. Trade-off: each sub-tab's useFocusEffect is tied to this
+          screen's navigation focus, not to local mount — so all four mount
+          (and load) together on first visit, and all four reload together
+          whenever the Community tab itself regains focus, rather than just
+          the one the user is looking at. That is the existing reload
+          semantics applied to four always-mounted children instead of one
+          swapped-in child.
+        */}
+        <View style={[styles.tabPane, activeTab !== 'feed' && styles.tabPaneHidden]}>
+          <FeedTab userId={user?.id ?? 0} isStaff={isStaff} />
+        </View>
+        <View style={[styles.tabPane, activeTab !== 'groups' && styles.tabPaneHidden]}>
+          <GroupsTab />
+        </View>
+        <View style={[styles.tabPane, activeTab !== 'chats' && styles.tabPaneHidden]}>
+          <ChatsTab userId={user?.id ?? 0} />
+        </View>
+        <View style={[styles.tabPane, activeTab !== 'forum' && styles.tabPaneHidden]}>
+          <ForumTab userId={user?.id ?? 0} isStaff={isStaff} />
+        </View>
       </ContentColumn>
     </View>
   );
@@ -748,6 +772,11 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   topTabTextActive: { color: colors.background },
+
+  // One of these is visible at a time (see the render comment above); the
+  // hidden ones stay mounted so sub-tab switches are instant.
+  tabPane: { flex: 1 },
+  tabPaneHidden: { display: 'none' },
 
   // Post card
   postCard: { marginHorizontal: spacing.md, marginTop: spacing.md },

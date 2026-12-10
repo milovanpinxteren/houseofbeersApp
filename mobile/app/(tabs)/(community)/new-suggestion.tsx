@@ -10,6 +10,9 @@ import { colors, spacing, borderRadius, type } from '../../../src/theme/colors';
 import { Button, ContentColumn, useToast } from '../../../src/components/ui';
 import { createSuggestion } from '../../../src/api/community';
 
+// Counter only appears this close to the limit — subtle, not a constant nag.
+const CHAR_COUNTER_THRESHOLD = 50;
+
 export default function NewSuggestionScreen() {
   const { language } = useLanguage();
   const { showToast } = useToast();
@@ -67,7 +70,9 @@ export default function NewSuggestionScreen() {
           multiline
           maxLength={1000}
         />
-        <Text style={styles.charCount}>{content.length}/1000</Text>
+        {content.length >= 1000 - CHAR_COUNTER_THRESHOLD && (
+          <Text style={styles.charCount}>{1000 - content.length}</Text>
+        )}
 
         {/* Tag */}
         <Text style={styles.label}>{t('community.suggestionTag')}</Text>

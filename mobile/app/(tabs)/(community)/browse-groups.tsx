@@ -5,11 +5,12 @@ import { router } from 'expo-router';
 import { useLanguage } from '../../../src/context/LanguageContext';
 import { t } from '../../../src/i18n';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
-import { Card, Button, ContentColumn, EmptyState, SkeletonCard } from '../../../src/components/ui';
+import { Card, Button, ContentColumn, EmptyState, SkeletonCard, useToast } from '../../../src/components/ui';
 import { getAvailableGroups, joinGroup, Group } from '../../../src/api/community';
 
 export default function BrowseGroupsScreen() {
   const { language } = useLanguage();
+  const { showToast } = useToast();
   const [groups, setGroups] = useState<Group[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -24,10 +25,17 @@ export default function BrowseGroupsScreen() {
 
   const handleJoin = async (groupId: number) => {
     setJoiningId(groupId);
+    // Optimistic: flip the card immediately, revert + toast if the server disagrees.
+    const previous = groups;
+    setGroups(prev => prev.map(g => g.id === groupId ? { ...g, is_member: true, member_count: g.member_count + 1 } : g));
     try {
       await joinGroup(groupId);
-      setGroups(prev => prev.map(g => g.id === groupId ? { ...g, is_member: true, member_count: g.member_count + 1 } : g));
-    } catch {} finally { setJoiningId(null); }
+    } catch {
+      setGroups(previous);
+      showToast(t('community.joinError'), 'error');
+    } finally {
+      setJoiningId(null);
+    }
   };
 
   const openChat = (item: Group) =>

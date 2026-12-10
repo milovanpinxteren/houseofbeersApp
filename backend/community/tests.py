@@ -1,7 +1,9 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.db import connection
+from django.core.cache import cache
+from django.db import IntegrityError, connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
@@ -40,6 +42,12 @@ def make_staff(tag):
     user = make_user(tag)
     user.is_staff = True
     user.save(update_fields=['is_staff'])
+    return user
+
+
+def deactivate(user):
+    user.is_active = False
+    user.save(update_fields=['is_active'])
     return user
 
 
@@ -571,13 +579,13 @@ class EditEndpointTests(APITestCase):
         )
         self.assertEqual(resp.status_code, 403)
 
-    def test_edit_comment_truncates_at_500(self):
+    def test_edit_comment_over_500_is_400(self):
         resp = auth_client(self.author).patch(
             f'/api/community/comments/{self.comment.id}/', {'content': 'y' * 600},
         )
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.status_code, 400)
         self.comment.refresh_from_db()
-        self.assertEqual(len(self.comment.content), 500)
+        self.assertEqual(self.comment.content, 'original comment')
 
     def test_author_can_edit_suggestion_title_and_content(self):
         resp = auth_client(self.author).patch(
@@ -837,3 +845,357 @@ class GroupReactionTests(APITestCase):
         by_id = {m['id']: m for m in response.data['results']}
         self.assertEqual(by_id[self.msg.id]['reactions'], {FIRE: 1})
         self.assertEqual(by_id[self.msg.id]['mine'], [FIRE])
+
+
+# --- Unread count contract: {unread_count, dm_unread, group_unread} ---
+
+class UnreadCountContractTests(APITestCase):
+    def setUp(self):
+        self.a = make_user('ucalice')
+        self.b = make_user('ucbob')
+        self.client = auth_client(self.a)
+
+    def _unread(self):
+        resp = self.client.get('/api/community/unread-count/')
+        self.assertEqual(resp.status_code, 200)
+        return resp.data
+
+    def test_dm_only(self):
+        conv, _ = Conversation.objects.get_or_create_between(self.a, self.b)
+        Message.objects.create(conversation=conv, sender=self.b, content='hi')
+        Message.objects.create(conversation=conv, sender=self.b, content='hi again')
+        data = self._unread()
+        self.assertEqual(data['dm_unread'], 2)
+        self.assertEqual(data['group_unread'], 0)
+        self.assertEqual(data['unread_count'], 2)
+
+    def test_group_only(self):
+        group = Group.objects.create(name='Hop Heads')
+        GroupMembership.objects.create(group=group, user=self.a)
+        GroupMembership.objects.create(group=group, user=self.b)
+        # auto_now_add timestamps can collide on coarse clocks (Windows
+        # ~1ms), so make join-before-message ordering explicit.
+        GroupMembership.objects.update(joined_at=timezone.now() - timedelta(minutes=10))
+        GroupMessage.objects.create(group=group, sender=self.b, content='m1')
+        GroupMessage.objects.create(group=group, sender=self.b, content='m2')
+        data = self._unread()
+        self.assertEqual(data['dm_unread'], 0)
+        self.assertEqual(data['group_unread'], 2)
+        self.assertEqual(data['unread_count'], 2)
+
+    def test_mixed_dm_and_group(self):
+        conv, _ = Conversation.objects.get_or_create_between(self.a, self.b)
+        Message.objects.create(conversation=conv, sender=self.b, content='hi')
+        group = Group.objects.create(name='Sour Squad')
+        GroupMembership.objects.create(group=group, user=self.a)
+        GroupMembership.objects.create(group=group, user=self.b)
+        GroupMembership.objects.update(joined_at=timezone.now() - timedelta(minutes=10))
+        GroupMessage.objects.create(group=group, sender=self.b, content='m1')
+        data = self._unread()
+        self.assertEqual(data['dm_unread'], 1)
+        self.assertEqual(data['group_unread'], 1)
+        self.assertEqual(data['unread_count'], 2)
+
+    def test_group_last_read_at_null_counts_all_since_joined(self):
+        group = Group.objects.create(name='Never Read')
+        membership = GroupMembership.objects.create(group=group, user=self.a)
+        GroupMembership.objects.create(group=group, user=self.b)
+        # a joined before the messages so both count as unread
+        GroupMembership.objects.filter(id=membership.id).update(
+            joined_at=timezone.now() - timedelta(minutes=10),
+        )
+        GroupMessage.objects.create(group=group, sender=self.b, content='m1')
+        GroupMessage.objects.create(group=group, sender=self.b, content='m2')
+        self.assertIsNone(GroupMembership.objects.get(id=membership.id).last_read_at)
+
+        data = self._unread()
+        self.assertEqual(data['group_unread'], 2)
+        self.assertEqual(data['unread_count'], 2)
+
+    def test_own_messages_excluded_from_both_counts(self):
+        conv, _ = Conversation.objects.get_or_create_between(self.a, self.b)
+        Message.objects.create(conversation=conv, sender=self.a, content='mine')
+        group = Group.objects.create(name='Own Msgs')
+        GroupMembership.objects.create(group=group, user=self.a)
+        GroupMembership.objects.create(group=group, user=self.b)
+        GroupMessage.objects.create(group=group, sender=self.a, content='mine too')
+
+        data = self._unread()
+        self.assertEqual(data['dm_unread'], 0)
+        self.assertEqual(data['group_unread'], 0)
+        self.assertEqual(data['unread_count'], 0)
+
+
+# --- Rate limiting on community writes ---
+
+from .views import (  # noqa: E402
+    CommunityMessageRateThrottle, CommunityPostRateThrottle, CommunityReactRateThrottle,
+)
+
+
+class CommunityThrottleTests(APITestCase):
+    """One test per scope. Real limits are 15/10/60 per minute; each test
+    temporarily shrinks its throttle's `rate` so the test stays fast."""
+
+    def setUp(self):
+        cache.clear()
+        self.user = make_user('throttle_user')
+        self.other = make_user('throttle_other')
+        self.client = auth_client(self.user)
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_message_scope_throttles_dm_send(self):
+        conv, _ = Conversation.objects.get_or_create_between(self.user, self.other)
+        url = f'/api/community/conversations/{conv.id}/messages/send/'
+        with patch.object(CommunityMessageRateThrottle, 'rate', '2/min'):
+            for i in range(2):
+                resp = self.client.post(url, {'content': f'hi {i}'}, format='json')
+                self.assertEqual(resp.status_code, 201)
+            resp = self.client.post(url, {'content': 'one too many'}, format='json')
+            self.assertEqual(resp.status_code, 429)
+        self.assertEqual(Message.objects.count(), 2)
+
+    def test_post_scope_throttles_post_create(self):
+        url = '/api/community/posts/'
+        with patch.object(CommunityPostRateThrottle, 'rate', '2/min'):
+            for i in range(2):
+                resp = self.client.post(
+                    url, {'post_type': 'text', 'content': f'post {i}'}, format='json',
+                )
+                self.assertEqual(resp.status_code, 201)
+            resp = self.client.post(
+                url, {'post_type': 'text', 'content': 'one too many'}, format='json',
+            )
+            self.assertEqual(resp.status_code, 429)
+        self.assertEqual(Post.objects.count(), 2)
+
+    def test_react_scope_throttles_like_toggle(self):
+        post = Post.objects.create(author=self.other, content='likeable')
+        url = f'/api/community/posts/{post.id}/like/'
+        with patch.object(CommunityReactRateThrottle, 'rate', '2/min'):
+            for i in range(2):
+                resp = self.client.post(url, format='json')
+                self.assertEqual(resp.status_code, 200)
+            resp = self.client.post(url, format='json')
+            self.assertEqual(resp.status_code, 429)
+
+
+# --- Comment length validation: over-limit content must 400, not truncate ---
+
+class CommentLengthValidationTests(APITestCase):
+    def setUp(self):
+        self.author = make_user('cl_author')
+        self.client = auth_client(self.author)
+        self.post = Post.objects.create(author=self.author, content='base post')
+        self.suggestion = Suggestion.objects.create(
+            author=self.author, title='Idea', content='Please',
+        )
+
+    def test_post_comment_over_500_is_400(self):
+        resp = self.client.post(
+            f'/api/community/posts/{self.post.id}/comments/', {'content': 'z' * 501},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(PostComment.objects.count(), 0)
+
+    def test_post_comment_at_500_is_accepted(self):
+        resp = self.client.post(
+            f'/api/community/posts/{self.post.id}/comments/', {'content': 'z' * 500},
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(PostComment.objects.get().content, 'z' * 500)
+
+    def test_suggestion_comment_over_500_is_400(self):
+        resp = self.client.post(
+            f'/api/community/suggestions/{self.suggestion.id}/comments/', {'content': 'z' * 501},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(SuggestionComment.objects.count(), 0)
+
+    def test_suggestion_comment_edit_over_500_is_400(self):
+        comment = SuggestionComment.objects.create(
+            suggestion=self.suggestion, author=self.author, content='original',
+        )
+        resp = self.client.patch(
+            f'/api/community/suggestions/comments/{comment.id}/', {'content': 'z' * 501},
+        )
+        self.assertEqual(resp.status_code, 400)
+        comment.refresh_from_db()
+        self.assertEqual(comment.content, 'original')
+
+
+# --- Reaction toggle race: IntegrityError fallback inside transaction.atomic ---
+
+class ReactionToggleRaceTests(APITestCase):
+    """toggle_reaction wraps get_or_create+delete in one atomic block; the
+    IntegrityError fallback (another request's identical toggle won the
+    race) must still resolve cleanly inside that block."""
+
+    def setUp(self):
+        self.alice = make_user('race_alice')
+        self.bob = make_user('race_bob')
+        self.conv, _ = Conversation.objects.get_or_create_between(self.alice, self.bob)
+        self.msg = Message.objects.create(conversation=self.conv, sender=self.bob, content='hi')
+
+    def test_integrity_error_fallback_still_resolves_inside_atomic(self):
+        from .reactions import toggle_reaction
+
+        real_get_or_create = MessageReaction.objects.get_or_create
+        call_count = {'n': 0}
+
+        def flaky_get_or_create(**kwargs):
+            call_count['n'] += 1
+            if call_count['n'] == 1:
+                # Simulate a concurrent identical toggle winning the race:
+                # the row gets created underneath us, then we "discover"
+                # the collision via IntegrityError.
+                real_get_or_create(**kwargs)
+                raise IntegrityError('duplicate')
+            return real_get_or_create(**kwargs)
+
+        with patch.object(MessageReaction.objects, 'get_or_create', side_effect=flaky_get_or_create):
+            reacted, reactions, mine = toggle_reaction('dm_message', self.msg, self.alice, BEER)
+
+        # Fallback path always reports created=False (toggle semantics: this
+        # call observes a reaction that already exists, so it removes it).
+        self.assertFalse(reacted)
+        self.assertEqual(reactions, {})
+        self.assertEqual(mine, [])
+        self.assertEqual(MessageReaction.objects.count(), 0)
+
+
+# --- Deactivated (is_active=False) authors must disappear from content ---
+
+class DeactivatedAuthorVisibilityTests(APITestCase):
+    """Content authored by an is_active=False user must disappear from the
+    feed, comment lists (incl. nested replies), suggestions, suggestion
+    comments, the member directory and member detail. Must NOT change
+    CommunityProfile.is_visible semantics or touch DM/group chat history."""
+
+    def setUp(self):
+        self.viewer = make_user('dv_viewer')
+        self.inactive = make_user('dv_inactive')
+        self.active = make_user('dv_active')
+        self.client = auth_client(self.viewer)
+
+    def test_feed_excludes_inactive_author_posts(self):
+        Post.objects.create(author=self.inactive, content='from inactive')
+        Post.objects.create(author=self.active, content='from active')
+        deactivate(self.inactive)
+
+        resp = self.client.get('/api/community/feed/')
+        self.assertEqual(resp.status_code, 200)
+        contents = [p['content'] for p in resp.data['results']]
+        self.assertIn('from active', contents)
+        self.assertNotIn('from inactive', contents)
+
+    def test_post_comments_exclude_inactive_author_top_level_and_replies(self):
+        post = Post.objects.create(author=self.active, content='a post')
+        top = PostComment.objects.create(
+            post=post, author=self.inactive, content='top from inactive',
+        )
+        PostComment.objects.create(
+            post=post, author=self.active, content='reply from active', parent=top,
+        )
+        visible_top = PostComment.objects.create(
+            post=post, author=self.active, content='visible top',
+        )
+        PostComment.objects.create(
+            post=post, author=self.inactive, content='reply from inactive', parent=visible_top,
+        )
+        deactivate(self.inactive)
+
+        resp = self.client.get(f'/api/community/posts/{post.id}/comments/')
+        self.assertEqual(resp.status_code, 200)
+        top_contents = [c['content'] for c in resp.data['comments']]
+        self.assertNotIn('top from inactive', top_contents)
+        self.assertIn('visible top', top_contents)
+
+        visible_entry = next(c for c in resp.data['comments'] if c['content'] == 'visible top')
+        reply_contents = [r['content'] for r in visible_entry['replies']]
+        self.assertNotIn('reply from inactive', reply_contents)
+
+    def test_suggestions_list_excludes_inactive_author(self):
+        Suggestion.objects.create(author=self.inactive, title='Hidden', content='x')
+        Suggestion.objects.create(author=self.active, title='Shown', content='y')
+        deactivate(self.inactive)
+
+        resp = self.client.get('/api/community/suggestions/')
+        titles = [s['title'] for s in resp.data['results']]
+        self.assertIn('Shown', titles)
+        self.assertNotIn('Hidden', titles)
+
+    def test_suggestion_detail_404_for_inactive_author(self):
+        suggestion = Suggestion.objects.create(author=self.inactive, title='Hidden', content='x')
+        deactivate(self.inactive)
+
+        resp = self.client.get(f'/api/community/suggestions/{suggestion.id}/detail/')
+        self.assertEqual(resp.status_code, 404)
+
+    def test_suggestion_comments_exclude_inactive_author(self):
+        suggestion = Suggestion.objects.create(author=self.active, title='T', content='x')
+        SuggestionComment.objects.create(
+            suggestion=suggestion, author=self.inactive, content='hidden',
+        )
+        SuggestionComment.objects.create(
+            suggestion=suggestion, author=self.active, content='shown',
+        )
+        deactivate(self.inactive)
+
+        resp = self.client.get(f'/api/community/suggestions/{suggestion.id}/comments/')
+        contents = [c['content'] for c in resp.data['comments']]
+        self.assertIn('shown', contents)
+        self.assertNotIn('hidden', contents)
+
+    def test_members_list_excludes_inactive_user(self):
+        deactivate(self.inactive)
+        resp = self.client.get('/api/community/members/')
+        ids = [m['user_id'] for m in resp.data['results']]
+        self.assertNotIn(self.inactive.id, ids)
+        self.assertIn(self.active.id, ids)
+
+    def test_member_detail_404_for_inactive_user(self):
+        deactivate(self.inactive)
+        resp = self.client.get(f'/api/community/members/{self.inactive.id}/')
+        self.assertEqual(resp.status_code, 404)
+
+    def test_is_visible_semantics_unchanged(self):
+        """A merely is_visible=False (but still active) member stays hidden
+        for the usual reason — this feature must not touch that path."""
+        hidden_but_active = make_user('dv_hidden', visible=False)
+        resp = self.client.get(f'/api/community/members/{hidden_but_active.id}/')
+        self.assertEqual(resp.status_code, 404)
+        self.assertTrue(User.objects.get(id=hidden_but_active.id).is_active)
+
+
+# --- 404 before 403 on group endpoints (nonexistent id must not leak via 403) ---
+
+class GroupNotFoundBeforeForbiddenTests(APITestCase):
+    def setUp(self):
+        self.outsider = make_user('gn_outsider')
+        self.client = auth_client(self.outsider)
+        self.missing_id = 999999
+
+    def test_messages_list_404_for_nonexistent_group(self):
+        resp = self.client.get(f'/api/community/groups/{self.missing_id}/messages/')
+        self.assertEqual(resp.status_code, 404)
+
+    def test_send_message_404_for_nonexistent_group(self):
+        resp = self.client.post(
+            f'/api/community/groups/{self.missing_id}/messages/send/', {'content': 'hi'},
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    def test_messages_list_still_403_for_existing_group_non_member(self):
+        group = Group.objects.create(name='Exists But Private')
+        resp = self.client.get(f'/api/community/groups/{group.id}/messages/')
+        self.assertEqual(resp.status_code, 403)
+
+    def test_send_message_still_403_for_existing_group_non_member(self):
+        group = Group.objects.create(name='Exists But Private 2')
+        resp = self.client.post(
+            f'/api/community/groups/{group.id}/messages/send/', {'content': 'hi'},
+        )
+        self.assertEqual(resp.status_code, 403)

@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 from rest_framework.pagination import CursorPagination, PageNumberPagination
 
@@ -48,6 +49,29 @@ class MemberPagination(PageNumberPagination):
     page_size = 20
 
 
+# --- Rate limiting ---
+#
+# `rate` is set directly on each class (events.views follows the same idiom)
+# so no DEFAULT_THROTTLE_RATES settings entry is required.
+
+class CommunityMessageRateThrottle(UserRateThrottle):
+    """Per-user rate limit for sending a DM or group chat message."""
+    scope = 'community-message'
+    rate = '15/min'
+
+
+class CommunityPostRateThrottle(UserRateThrottle):
+    """Per-user rate limit for creating posts, comments and suggestions."""
+    scope = 'community-post'
+    rate = '10/min'
+
+
+class CommunityReactRateThrottle(UserRateThrottle):
+    """Per-user rate limit for likes, reactions and votes."""
+    scope = 'community-react'
+    rate = '60/min'
+
+
 # --- Community Profile ---
 
 class CommunityProfileView(APIView):
@@ -80,7 +104,7 @@ class MembersListView(APIView):
     def get(self, request):
         profiles = (
             CommunityProfile.objects
-            .filter(is_visible=True)
+            .filter(is_visible=True, user__is_active=True)
             .select_related('user', 'user__untappd_profile')
             .annotate(
                 favorite_count_annotated=Count('user__favorite_beers', distinct=True),
@@ -111,7 +135,7 @@ class MemberDetailView(APIView):
             profile = (
                 CommunityProfile.objects
                 .select_related('user')
-                .get(user_id=user_id, is_visible=True)
+                .get(user_id=user_id, is_visible=True, user__is_active=True)
             )
         except CommunityProfile.DoesNotExist:
             return Response({'error': 'Member not found'}, status=status.HTTP_404_NOT_FOUND)
@@ -153,7 +177,7 @@ class FeedView(APIView):
         posts = _annotate_posts(
             Post.objects.filter(
                 Q(author_id__in=visible_users) | Q(author=request.user)
-            ),
+            ).filter(author__is_active=True),
             request.user,
         )
 
@@ -165,6 +189,7 @@ class FeedView(APIView):
 
 class PostCreateView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityPostRateThrottle]
 
     def post(self, request):
         serializer = CreatePostSerializer(data=request.data)
@@ -219,6 +244,7 @@ class PostDeleteView(APIView):
 
 class PostLikeView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityReactRateThrottle]
 
     def post(self, request, post_id):
         try:
@@ -246,18 +272,25 @@ class PostLikeView(APIView):
 class PostCommentsView(APIView):
     permission_classes = [IsAuthenticated]
 
+    def get_throttles(self):
+        # Only throttle comment creation, never reads
+        if self.request.method == 'POST':
+            return [CommunityPostRateThrottle()]
+        return []
+
     def get(self, request, post_id):
         if not Post.objects.filter(id=post_id).exists():
             return Response({'error': 'Post not found'}, status=status.HTTP_404_NOT_FOUND)
 
         comments = (
             PostComment.objects
-            .filter(post_id=post_id, parent__isnull=True)
+            .filter(post_id=post_id, parent__isnull=True, author__is_active=True)
             .select_related('author')
             .prefetch_related(
                 Prefetch(
                     'replies',
-                    queryset=PostComment.objects.select_related('author').order_by('created_at'),
+                    queryset=PostComment.objects.filter(author__is_active=True)
+                    .select_related('author').order_by('created_at'),
                 )
             )
         )
@@ -273,6 +306,9 @@ class PostCommentsView(APIView):
         content = request.data.get('content', '').strip()
         if not content:
             return Response({'error': 'Content is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(content) > 500:
+            return Response({'error': 'Content is too long (max 500 characters)'},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         parent = None
         parent_id = request.data.get('parent_id')
@@ -283,7 +319,7 @@ class PostCommentsView(APIView):
                 return Response({'error': 'Invalid parent comment'}, status=status.HTTP_400_BAD_REQUEST)
 
         comment = PostComment.objects.create(
-            post=post, author=request.user, content=content[:500], parent=parent,
+            post=post, author=request.user, content=content, parent=parent,
         )
 
         from analytics.tracker import track
@@ -320,9 +356,11 @@ class CommentDeleteView(APIView):
         content = (request.data.get('content') or '').strip()
         if not content:
             return Response({'error': 'Content is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(content) > 500:
+            return Response({'error': 'Content is too long (max 500 characters)'},
+                            status=status.HTTP_400_BAD_REQUEST)
 
-        # Same cap as the create endpoint
-        comment.content = content[:500]
+        comment.content = content
         comment.edited_at = timezone.now()
         comment.save(update_fields=['content', 'edited_at'])
 
@@ -417,6 +455,7 @@ class MessagesListView(APIView):
 
 class SendMessageView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityMessageRateThrottle]
 
     def post(self, request, conversation_id):
         try:
@@ -471,6 +510,7 @@ class MessageDeleteView(APIView):
 class MessageReactView(APIView):
     """Toggle an emoji reaction on a DM message. Participants only."""
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityReactRateThrottle]
 
     def post(self, request, conversation_id, message_id):
         try:
@@ -519,12 +559,24 @@ class UnreadCountView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        count = Message.objects.filter(
+        dm_unread = Message.objects.filter(
             Q(conversation__participant_1=request.user) |
             Q(conversation__participant_2=request.user),
             is_read=False,
         ).exclude(sender=request.user).count()
-        return Response({'unread_count': count})
+
+        # One query: per-GroupMembership unread count, summed in Python —
+        # same annotation UnifiedChatsView uses, factored out below.
+        group_unread = sum(
+            m.unread_count_annotated
+            for m in _group_unread_annotated_memberships(request.user)
+        )
+
+        return Response({
+            'unread_count': dm_unread + group_unread,
+            'dm_unread': dm_unread,
+            'group_unread': group_unread,
+        })
 
 
 # --- Groups ---
@@ -615,11 +667,13 @@ class GroupMessagesListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, group_id):
-        if not GroupMembership.objects.filter(group_id=group_id, user=request.user).exists():
-            return Response({'error': 'Not a member'}, status=status.HTTP_403_FORBIDDEN)
-
+        # Existence before membership: a non-member probing a nonexistent
+        # group id must get 404, not 403 (403 would confirm the id exists).
         if not Group.objects.filter(id=group_id, is_active=True).exists():
             return Response({'error': 'Group not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        if not GroupMembership.objects.filter(group_id=group_id, user=request.user).exists():
+            return Response({'error': 'Not a member'}, status=status.HTTP_403_FORBIDDEN)
 
         # Newest first: page 1 = latest messages (mobile renders via inverted list)
         messages = (
@@ -638,18 +692,21 @@ class GroupMessagesListView(APIView):
 
 class GroupSendMessageView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityMessageRateThrottle]
 
     def post(self, request, group_id):
+        # Existence before membership: a non-member probing a nonexistent
+        # group id must get 404, not 403 (403 would confirm the id exists).
+        try:
+            group = Group.objects.get(id=group_id, is_active=True)
+        except Group.DoesNotExist:
+            return Response({'error': 'Group not found'}, status=status.HTTP_404_NOT_FOUND)
+
         if not GroupMembership.objects.filter(group_id=group_id, user=request.user).exists():
             return Response({'error': 'Not a member'}, status=status.HTTP_403_FORBIDDEN)
 
         serializer = SendMessageSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-
-        try:
-            group = Group.objects.get(id=group_id, is_active=True)
-        except Group.DoesNotExist:
-            return Response({'error': 'Group not found'}, status=status.HTTP_404_NOT_FOUND)
 
         message = GroupMessage.objects.create(
             group=group, sender=request.user, **serializer.validated_data,
@@ -687,6 +744,7 @@ class GroupMessageDeleteView(APIView):
 class GroupMessageReactView(APIView):
     """Toggle an emoji reaction on a group message. Members only."""
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityReactRateThrottle]
 
     def post(self, request, group_id, message_id):
         if not GroupMembership.objects.filter(group_id=group_id, user=request.user).exists():
@@ -783,9 +841,10 @@ class UnifiedChatsView(APIView):
             })
 
         # Group chats — prefetch last message and annotate member count
+        # (unread_count_annotated comes from the shared helper below, also
+        # used by UnreadCountView for the badge total).
         memberships = (
-            GroupMembership.objects
-            .filter(user=user, group__is_active=True)
+            _group_unread_annotated_memberships(user)
             .select_related('group')
             .prefetch_related(
                 Prefetch(
@@ -796,14 +855,6 @@ class UnifiedChatsView(APIView):
             )
             .annotate(
                 group_member_count=Count('group__memberships', distinct=True),
-                unread_count_annotated=Count(
-                    'group__messages',
-                    filter=(
-                        Q(group__messages__created_at__gt=Coalesce(F('last_read_at'), F('joined_at')))
-                        & ~Q(group__messages__sender=user)
-                    ),
-                    distinct=True,
-                ),
             )
         )
         for membership in memberships:
@@ -858,7 +909,7 @@ class SuggestionsListView(APIView):
     def get(self, request):
         sort = request.query_params.get('sort', 'top')
         suggestions = _annotate_suggestions(
-            Suggestion.objects.all(), request.user,
+            Suggestion.objects.filter(author__is_active=True), request.user,
         )
         if sort == 'new':
             suggestions = suggestions.order_by('-created_at')
@@ -873,6 +924,7 @@ class SuggestionsListView(APIView):
 
 class SuggestionCreateView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityPostRateThrottle]
 
     def post(self, request):
         serializer = CreateSuggestionSerializer(data=request.data)
@@ -893,7 +945,7 @@ class SuggestionDetailView(APIView):
 
     def get(self, request, suggestion_id):
         suggestion = _annotate_suggestions(
-            Suggestion.objects.filter(id=suggestion_id), request.user,
+            Suggestion.objects.filter(id=suggestion_id, author__is_active=True), request.user,
         ).first()
         if suggestion is None:
             return Response({'error': 'Suggestion not found'}, status=status.HTTP_404_NOT_FOUND)
@@ -958,6 +1010,7 @@ class SuggestionDeleteView(APIView):
 
 class SuggestionVoteView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityReactRateThrottle]
 
     def post(self, request, suggestion_id):
         try:
@@ -987,12 +1040,18 @@ class SuggestionVoteView(APIView):
 class SuggestionCommentsView(APIView):
     permission_classes = [IsAuthenticated]
 
+    def get_throttles(self):
+        # Only throttle comment creation, never reads
+        if self.request.method == 'POST':
+            return [CommunityPostRateThrottle()]
+        return []
+
     def get(self, request, suggestion_id):
         if not Suggestion.objects.filter(id=suggestion_id).exists():
             return Response({'error': 'Suggestion not found'}, status=status.HTTP_404_NOT_FOUND)
 
         comments = _annotate_suggestion_comments(
-            SuggestionComment.objects.filter(suggestion_id=suggestion_id),
+            SuggestionComment.objects.filter(suggestion_id=suggestion_id, author__is_active=True),
             request.user,
         )
         serializer = SuggestionCommentSerializer(comments, many=True)
@@ -1007,9 +1066,12 @@ class SuggestionCommentsView(APIView):
         content = request.data.get('content', '').strip()
         if not content:
             return Response({'error': 'Content is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(content) > 500:
+            return Response({'error': 'Content is too long (max 500 characters)'},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         comment = SuggestionComment.objects.create(
-            suggestion=suggestion, author=request.user, content=content[:500],
+            suggestion=suggestion, author=request.user, content=content,
         )
 
         from analytics.tracker import track
@@ -1024,6 +1086,7 @@ class SuggestionCommentsView(APIView):
 
 class SuggestionCommentVoteView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityReactRateThrottle]
 
     def post(self, request, comment_id):
         try:
@@ -1075,9 +1138,11 @@ class SuggestionCommentDeleteView(APIView):
         content = (request.data.get('content') or '').strip()
         if not content:
             return Response({'error': 'Content is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(content) > 500:
+            return Response({'error': 'Content is too long (max 500 characters)'},
+                            status=status.HTTP_400_BAD_REQUEST)
 
-        # Same cap as the create endpoint
-        comment.content = content[:500]
+        comment.content = content
         comment.edited_at = timezone.now()
         comment.save(update_fields=['content', 'edited_at'])
 
@@ -1117,6 +1182,27 @@ def _annotate_groups(queryset, request_user):
         member_count_annotated=Count('memberships', distinct=True),
         is_member_annotated=Exists(
             GroupMembership.objects.filter(group=OuterRef('pk'), user=request_user)
+        ),
+    )
+
+
+def _group_unread_annotated_memberships(user):
+    """`user`'s GroupMembership rows (active groups only), each annotated
+    with `unread_count_annotated`: GroupMessages in that group created after
+    last_read_at (or joined_at when never read), excluding the user's own
+    messages. One query regardless of how many groups the user is in — shared
+    by UnifiedChatsView (per-group display) and UnreadCountView (summed for
+    the badge total)."""
+    return GroupMembership.objects.filter(
+        user=user, group__is_active=True,
+    ).annotate(
+        unread_count_annotated=Count(
+            'group__messages',
+            filter=(
+                Q(group__messages__created_at__gt=Coalesce(F('last_read_at'), F('joined_at')))
+                & ~Q(group__messages__sender=user)
+            ),
+            distinct=True,
         ),
     )
 
