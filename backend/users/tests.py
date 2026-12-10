@@ -1475,11 +1475,16 @@ class LinkCustomerByPhoneTests(APITestCase):
             password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
         )
         service = self._service()
+        # This test is about the phone-match mechanics, not the email
+        # backfill - backfill_customer_email is the one new call this
+        # empty-email match would otherwise trigger for real, so it is
+        # mocked here (see EmailBackfillTests for that behaviour itself).
         with patch.object(service, 'find_customer_by_email', return_value=None), \
              patch.object(
                  service, 'find_customer_by_phone',
                  return_value={'id': 501, 'email': ''},
-             ):
+             ), \
+             patch.object(service, 'backfill_customer_email') as mock_backfill:
             linked = service.link_customer_to_user(user)
 
         self.assertTrue(linked)
@@ -1487,6 +1492,7 @@ class LinkCustomerByPhoneTests(APITestCase):
         self.assertEqual(user.shopify_customer_id, '501')
         self.assertEqual(user.shopify_link_last_error, '')
         self.assertIsNotNone(user.shopify_linked_at)
+        mock_backfill.assert_called_once_with('501', user.email)
 
     def test_phone_match_on_customer_with_matching_email_links(self):
         """Same email, different casing — must still be treated as no conflict."""
@@ -1605,8 +1611,422 @@ class LinkCustomerByPhoneTests(APITestCase):
         self.assertEqual(user.shopify_link_last_error, 'api_error')
 
 
+class BackfillCustomerEmailTests(APITestCase):
+    """
+    ShopifyService.backfill_customer_email — the raw customerUpdate call.
+    Closes the gap where a WhatsApp-only Shopify customer has a phone but
+    no email, so Shopify refuses to complete a draft-order invoice
+    checkout against them.
+    """
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def test_success_returns_updated(self):
+        service = self._service()
+        with patch.object(service, '_graphql_request') as mock_gql:
+            mock_gql.return_value = {
+                'customerUpdate': {
+                    'customer': {
+                        'id': 'gid://shopify/Customer/801', 'email': 'a@b.com',
+                    },
+                    'userErrors': [],
+                }
+            }
+            result = service.backfill_customer_email('801', 'a@b.com')
+
+        self.assertEqual(result, 'updated')
+        mutation, variables = mock_gql.call_args.args
+        self.assertIn('customerUpdate', mutation)
+        self.assertNotIn('customerMerge', mutation)
+        self.assertEqual(variables['input']['id'], 'gid://shopify/Customer/801')
+        self.assertEqual(variables['input']['email'], 'a@b.com')
+
+    def test_taken_user_error_returns_email_taken(self):
+        """Not a failure to retry — a human has to resolve two customers
+        claiming one email, and never via customerMerge."""
+        service = self._service()
+        with patch.object(service, '_graphql_request') as mock_gql:
+            mock_gql.return_value = {
+                'customerUpdate': {
+                    'customer': None,
+                    'userErrors': [{
+                        'field': ['email'],
+                        'message': 'Email has already been taken',
+                    }],
+                }
+            }
+            result = service.backfill_customer_email('802', 'taken@example.com')
+
+        self.assertEqual(result, 'email_taken')
+
+    def test_other_user_error_returns_failed(self):
+        service = self._service()
+        with patch.object(service, '_graphql_request') as mock_gql:
+            mock_gql.return_value = {
+                'customerUpdate': {
+                    'customer': None,
+                    'userErrors': [{'field': ['email'], 'message': 'is invalid'}],
+                }
+            }
+            result = service.backfill_customer_email('803', 'not-an-email')
+
+        self.assertEqual(result, 'failed')
+
+    def test_taken_error_on_a_different_field_is_not_email_taken(self):
+        """"...already been taken" also fires for an address field, not
+        just email - the field path must narrow it, or an unrelated
+        conflict would get misreported as the email being taken."""
+        service = self._service()
+        with patch.object(service, '_graphql_request') as mock_gql:
+            mock_gql.return_value = {
+                'customerUpdate': {
+                    'customer': None,
+                    'userErrors': [{
+                        'field': ['defaultAddress', 'address1'],
+                        'message': 'Address has already been taken',
+                    }],
+                }
+            }
+            result = service.backfill_customer_email('805', 'a@b.com')
+
+        self.assertEqual(result, 'failed')
+
+    def test_taken_error_with_no_field_falls_back_to_the_message(self):
+        """When Shopify reports no field at all there is nothing to
+        narrow with, so the message text alone decides."""
+        service = self._service()
+        with patch.object(service, '_graphql_request') as mock_gql:
+            mock_gql.return_value = {
+                'customerUpdate': {
+                    'customer': None,
+                    'userErrors': [{
+                        'field': None,
+                        'message': 'Email has already been taken',
+                    }],
+                }
+            }
+            result = service.backfill_customer_email('806', 'a@b.com')
+
+        self.assertEqual(result, 'email_taken')
+
+    def test_shopify_silence_returns_failed(self):
+        service = self._service()
+        with patch.object(service, '_graphql_request', return_value=None):
+            result = service.backfill_customer_email('804', 'a@b.com')
+
+        self.assertEqual(result, 'failed')
+
+
+class SyncCustomerEmailTests(APITestCase):
+    """ShopifyService.sync_customer_email — the write-only-into-empty guard
+    that decides whether backfill_customer_email is even safe to call."""
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def _user(self):
+        return User.objects.create_user(
+            username='syncemail', email='syncemail@example.com', password='pw12345!',
+        )
+
+    def test_known_empty_email_triggers_a_write(self):
+        """current_email passed in (the _complete_link path): no extra
+        Shopify call needed to know it's empty."""
+        service = self._service()
+        user = self._user()
+        with patch.object(
+                 service, 'backfill_customer_email', return_value='updated'
+             ) as mock_backfill, \
+             patch.object(service, 'get_customer') as mock_get:
+            service.sync_customer_email(user, '901', user.email, current_email='')
+
+        mock_get.assert_not_called()
+        mock_backfill.assert_called_once_with('901', user.email)
+
+    def test_known_non_empty_email_skips_the_write(self):
+        service = self._service()
+        user = self._user()
+        with patch.object(service, 'backfill_customer_email') as mock_backfill:
+            service.sync_customer_email(
+                user, '902', user.email, current_email='existing@example.com'
+            )
+
+        mock_backfill.assert_not_called()
+
+    def test_unknown_email_is_fetched_before_deciding(self):
+        """current_email omitted (the already-linked-member path, e.g. a
+        profile email change): must fetch the live value rather than
+        guess whether it's safe to write."""
+        service = self._service()
+        user = self._user()
+        with patch.object(
+                 service, 'get_customer', return_value={'email': ''}
+             ) as mock_get, \
+             patch.object(
+                 service, 'backfill_customer_email', return_value='updated'
+             ) as mock_backfill:
+            service.sync_customer_email(user, '903', user.email)
+
+        mock_get.assert_called_once_with('903')
+        mock_backfill.assert_called_once_with('903', user.email)
+
+    def test_fetch_failure_skips_the_write_without_raising(self):
+        service = self._service()
+        user = self._user()
+        with patch.object(service, 'get_customer', return_value=None), \
+             patch.object(service, 'backfill_customer_email') as mock_backfill:
+            service.sync_customer_email(user, '904', user.email)
+
+        mock_backfill.assert_not_called()
+
+    def test_fetched_non_empty_email_skips_the_write(self):
+        service = self._service()
+        user = self._user()
+        with patch.object(
+                 service, 'get_customer',
+                 return_value={'email': 'already@example.com'},
+             ), \
+             patch.object(service, 'backfill_customer_email') as mock_backfill:
+            service.sync_customer_email(user, '9035', user.email)
+
+        mock_backfill.assert_not_called()
+
+    def test_empty_new_email_is_a_no_op(self):
+        service = self._service()
+        user = self._user()
+        with patch.object(service, 'get_customer') as mock_get, \
+             patch.object(service, 'backfill_customer_email') as mock_backfill:
+            service.sync_customer_email(user, '905', '')
+
+        mock_get.assert_not_called()
+        mock_backfill.assert_not_called()
+
+    def test_email_taken_records_the_marker(self):
+        service = self._service()
+        user = self._user()
+        with patch.object(
+            service, 'backfill_customer_email', return_value='email_taken'
+        ):
+            service.sync_customer_email(user, '906', user.email, current_email='')
+
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, 'email_taken:906')
+
+    def test_successful_write_does_not_touch_the_error_field(self):
+        service = self._service()
+        user = self._user()
+        with patch.object(
+            service, 'backfill_customer_email', return_value='updated'
+        ):
+            service.sync_customer_email(user, '907', user.email, current_email='')
+
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, '')
+
+
+class CompleteLinkEmailBackfillTests(APITestCase):
+    """
+    The actual gap this closes: a WhatsApp-only Shopify customer has a
+    phone but no email, so Shopify refuses to complete a draft-order
+    invoice checkout against them. The moment link_customer_to_user links
+    such a customer, _complete_link must backfill the member's email onto
+    it — write-only-into-empty, never via customerMerge, and never allowed
+    to break the link itself.
+    """
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def test_links_a_phone_only_customer_and_writes_the_email(self):
+        user = User.objects.create_user(
+            username='phoneonly', email='phoneonly@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(
+                 service, 'find_customer_by_phone',
+                 return_value={'id': 701, 'email': ''},
+             ), \
+             patch.object(service, '_graphql_request') as mock_gql:
+            mock_gql.return_value = {
+                'customerUpdate': {
+                    'customer': {
+                        'id': 'gid://shopify/Customer/701', 'email': user.email,
+                    },
+                    'userErrors': [],
+                }
+            }
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_customer_id, '701')
+        mutation, variables = mock_gql.call_args.args
+        self.assertIn('customerUpdate', mutation)
+        self.assertNotIn('customerMerge', mutation)
+        self.assertEqual(variables['input']['id'], 'gid://shopify/Customer/701')
+        self.assertEqual(variables['input']['email'], user.email)
+
+    def test_matched_customer_with_an_email_is_never_written_to(self):
+        user = User.objects.create_user(
+            username='hasemail', email='hasemail@example.com', password='pw12345!',
+        )
+        service = self._service()
+        with patch.object(
+                 service, 'find_customer_by_email',
+                 return_value={'id': 702, 'email': 'hasemail@example.com'},
+             ), \
+             patch.object(service, 'backfill_customer_email') as mock_backfill:
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        mock_backfill.assert_not_called()
+
+    def test_email_already_taken_records_marker_without_failing_the_link(self):
+        user = User.objects.create_user(
+            username='taken', email='taken@example.com', password='pw12345!',
+            phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(
+                 service, 'find_customer_by_phone',
+                 return_value={'id': 703, 'email': ''},
+             ), \
+             patch.object(service, '_graphql_request') as mock_gql:
+            mock_gql.return_value = {
+                'customerUpdate': {
+                    'customer': None,
+                    'userErrors': [{
+                        'field': ['email'],
+                        'message': 'Email has already been taken',
+                    }],
+                }
+            }
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_customer_id, '703')
+        self.assertEqual(user.shopify_link_last_error, 'email_taken:703')
+        # The taken case is a human decision — never resolved by merging.
+        for call in mock_gql.call_args_list:
+            self.assertNotIn('customerMerge', call.args[0])
+
+    def test_email_backfill_failure_does_not_break_the_link(self):
+        user = User.objects.create_user(
+            username='backfillfails', email='backfillfails@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(
+                 service, 'find_customer_by_phone',
+                 return_value={'id': 704, 'email': ''},
+             ), \
+             patch.object(
+                 service, 'sync_customer_email',
+                 side_effect=RuntimeError('Shopify down'),
+             ):
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_customer_id, '704')
+
+
+class UserMeEmailSyncTests(APITestCase):
+    """
+    PATCH /api/users/me/ email side effects (UserMeView._sync_shopify_email):
+    link an unlinked member, or backfill the email onto an already-linked
+    member's Shopify customer. Covers the case a member links by phone
+    first (no email on the Shopify side) and only supplies their email
+    later through the general profile screen rather than registration,
+    the sync button, or the phone endpoint.
+    """
+
+    def setUp(self):
+        self.url = reverse('user_me')
+        patcher = patch('users.views.ShopifyService')
+        self.mock_shopify_cls = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.mock_service = self.mock_shopify_cls.return_value
+
+    def test_unlinked_member_adding_an_email_attempts_a_link(self):
+        user = User.objects.create_user(
+            username='nolink@example.com', email='nolink@example.com',
+            password='pw12345!',
+        )
+        self.client.force_authenticate(user=user)
+        self.mock_service.link_customer_to_user.return_value = True
+
+        response = self.client.patch(
+            self.url, {'email': 'newnolink@example.com'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.mock_service.link_customer_to_user.assert_called_once_with(user)
+        self.mock_service.sync_customer_email.assert_not_called()
+
+    def test_already_linked_member_changing_email_writes_back_not_relinks(self):
+        user = User.objects.create_user(
+            username='linked@example.com', email='linked@example.com',
+            password='pw12345!', shopify_customer_id='950',
+        )
+        self.client.force_authenticate(user=user)
+
+        response = self.client.patch(
+            self.url, {'email': 'newlinked@example.com'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # The link stands - changing the email must NEVER re-run
+        # link_customer_to_user, which could match a different Shopify
+        # customer and silently repoint shopify_customer_id.
+        self.mock_service.link_customer_to_user.assert_not_called()
+        self.mock_service.sync_customer_email.assert_called_once_with(
+            user, '950', 'newlinked@example.com'
+        )
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_customer_id, '950')
+
+    def test_unchanged_email_makes_no_shopify_call(self):
+        user = User.objects.create_user(
+            username='same@example.com', email='same@example.com',
+            password='pw12345!', shopify_customer_id='951',
+        )
+        self.client.force_authenticate(user=user)
+
+        response = self.client.patch(
+            self.url, {'email': 'same@example.com', 'first_name': 'Jan'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.mock_shopify_cls.assert_not_called()
+
+    def test_patch_without_email_makes_no_shopify_call(self):
+        user = User.objects.create_user(
+            username='noemailfield@example.com', email='noemailfield@example.com',
+            password='pw12345!', shopify_customer_id='952',
+        )
+        self.client.force_authenticate(user=user)
+
+        response = self.client.patch(
+            self.url, {'first_name': 'Jan'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.mock_shopify_cls.assert_not_called()
+
+
 class ShopifyLinkFilterTests(APITestCase):
-    """The admin queue filter's three buckets."""
+    """The admin queue filter's four buckets."""
 
     def setUp(self):
         self.linked = User.objects.create_user(
@@ -1662,6 +2082,24 @@ class ShopifyLinkFilterTests(APITestCase):
 
         ids = self._filtered('error')
         self.assertIn(phone_conflict_user.id, ids)
+
+    def test_email_taken_bucket_is_linked_with_the_marker(self):
+        """email_taken:<id> is only ever written onto an already-LINKED
+        user, so this bucket must be drawn from the linked side, not the
+        error side - and must exclude an unlinked user carrying a
+        different error, and a linked user with no error at all."""
+        email_taken_user = User.objects.create_user(
+            username='filteremailtaken', email='filteremailtaken@example.com',
+            password='pw12345!', shopify_customer_id='12345',
+        )
+        email_taken_user.shopify_link_last_error = 'email_taken:999'
+        email_taken_user.save(update_fields=['shopify_link_last_error'])
+
+        ids = self._filtered('email_taken')
+        self.assertIn(email_taken_user.id, ids)
+        self.assertNotIn(self.has_error.id, ids)
+        self.assertNotIn(self.linked.id, ids)
+        self.assertNotIn(self.never_tried.id, ids)
 
 
 class SignupCodeTests(APITestCase):

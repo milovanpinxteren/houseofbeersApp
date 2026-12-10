@@ -12,12 +12,24 @@ logger = logging.getLogger(__name__)
 
 class ShopifyLinkFilter(admin.SimpleListFilter):
     """
-    "Gekoppeld" / "Ongekoppeld" / "Fout bij koppelen", built on the same
-    User.UNLINKED_SHOPIFY_Q the manager method and the relink task use (NULL
-    and '' both count as unlinked), plus shopify_link_last_error to split
-    the unlinked set: never-successfully-linked-and-never-tried-or-cleared
-    versus a recorded failure (not_found / api_error / duplicate:<id>) worth
-    queuing for "Koppel opnieuw met Shopify".
+    "Gekoppeld" / "Ongekoppeld" / "Fout bij koppelen" / "E-mailadres al in
+    gebruik", built on the same User.UNLINKED_SHOPIFY_Q the manager method
+    and the relink task use (NULL and '' both count as unlinked), plus
+    shopify_link_last_error to split the unlinked set: never-successfully-
+    linked-and-never-tried-or-cleared versus a recorded failure (not_found /
+    api_error / duplicate:<id> / phone_conflict:<id>) worth queuing for
+    "Koppel opnieuw met Shopify".
+
+    The fourth bucket, 'email_taken', is deliberately drawn from the LINKED
+    side, unlike the other three: an email_taken:<customer_id> marker (see
+    ShopifyService.sync_customer_email) is only ever written onto a user who
+    already has shopify_customer_id set — the member is correctly matched
+    and linked, nothing about the link itself is wrong. The unresolved part
+    is that two Shopify customers now claim one email address, which is a
+    human decision (never resolved here, and never via customerMerge).
+    Without this bucket that marker is invisible: it lives in
+    shopify_link_last_error on a row the 'linked' bucket already claims, so
+    a human would have no way to find it to act on it.
     """
     title = 'Shopify-koppeling'
     parameter_name = 'shopify_link'
@@ -27,6 +39,7 @@ class ShopifyLinkFilter(admin.SimpleListFilter):
             ('linked', 'Gekoppeld'),
             ('unlinked', 'Ongekoppeld'),
             ('error', 'Fout bij koppelen'),
+            ('email_taken', 'E-mailadres al in gebruik'),
         )
 
     def queryset(self, request, queryset):
@@ -40,6 +53,10 @@ class ShopifyLinkFilter(admin.SimpleListFilter):
         if value == 'error':
             return queryset.filter(User.UNLINKED_SHOPIFY_Q).exclude(
                 shopify_link_last_error=''
+            )
+        if value == 'email_taken':
+            return queryset.exclude(User.UNLINKED_SHOPIFY_Q).filter(
+                shopify_link_last_error__startswith='email_taken:'
             )
         return queryset
 

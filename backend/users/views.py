@@ -199,10 +199,71 @@ class UserMeView(APIView):
         return Response(serializer.data)
 
     def patch(self, request):
-        serializer = UserSerializer(request.user, data=request.data, partial=True)
+        user = request.user
+        previous_email = user.email
+
+        serializer = UserSerializer(user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+
+        # email is the one UserSerializer field with Shopify side effects.
+        # Only react when it actually changed to a non-empty value - a
+        # PATCH that happens to resend the same address (every other field
+        # edit on this endpoint does exactly that) must cost no Shopify
+        # call at all.
+        new_email = user.email
+        if new_email and new_email != previous_email:
+            self._sync_shopify_email(user)
+
         return Response(serializer.data)
+
+    @staticmethod
+    def _sync_shopify_email(user):
+        """
+        React to an email change on an already-saved user.
+
+        Not linked yet: attempt a link now (the same
+        ShopifyService.link_customer_to_user everything else uses — all its
+        rules, including the duplicate guard and the phone/email conflict
+        policy, apply unchanged), since the new email might be exactly what
+        was missing to find their Shopify customer.
+
+        Already linked: the link stands. A changed email must NEVER
+        re-trigger link_customer_to_user, which searches Shopify fresh and
+        could match a DIFFERENT customer than the one this member is
+        already attached to — silently repointing shopify_customer_id would
+        move their points and order history onto someone else's customer
+        record. Instead this only ever writes the new email onto the
+        customer they are already linked to, and only if THAT customer's
+        email is still empty (sync_customer_email's own guard — see its
+        docstring; this is the exact gap that leaves phone-only WhatsApp
+        customers unable to pay).
+
+        Wrapped in try/except for the same reason as RegisterView/
+        UserSyncShopifyView: a failure here must never break the profile
+        save the member is actually trying to do.
+        """
+        try:
+            service = ShopifyService()
+            if user.shopify_customer_id:
+                service.sync_customer_email(
+                    user, user.shopify_customer_id, user.email
+                )
+            else:
+                service.link_customer_to_user(user)
+        except Exception as e:
+            logger.error(
+                f"Shopify email sync failed for {user.email}: {e}"
+            )
+            if not user.shopify_customer_id:
+                # Mirrors RegisterView: link_customer_to_user records its
+                # own attempted_at/last_error on every path it reaches;
+                # this covers a failure before it got that far.
+                user.shopify_link_attempted_at = timezone.now()
+                user.shopify_link_last_error = 'api_error'
+                user.save(update_fields=[
+                    'shopify_link_attempted_at', 'shopify_link_last_error',
+                ])
 
 
 class UserBirthdateView(APIView):

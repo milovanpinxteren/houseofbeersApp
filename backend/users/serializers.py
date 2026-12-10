@@ -151,6 +151,10 @@ class UserSerializer(serializers.ModelSerializer):
         # phone is read-only too: it may only be written through
         # PATCH /api/users/me/phone/ (the dedicated endpoint re-normalizes
         # phone_e164 and attempts a link; PATCH /users/me/ never does).
+        # email IS writable here (the view is where its Shopify side effect
+        # lives - UserMeView.patch attempts a link, or backfills the email
+        # onto an already-linked member's Shopify customer; see
+        # UserMeView._sync_shopify_email).
         read_only_fields = ['id', 'phone', 'shopify_customer_id', 'shopify_linked_at', 'date_joined',
                             'birthdate', 'birthdate_locked', 'is_staff']
 

@@ -459,12 +459,20 @@ class ShopifyService:
             f'customers/{customer_id}/orders.json?limit=250&status=any&created_at_min={since_iso}'
         )
 
-    def _complete_link(self, user, customer_id: str, now) -> bool:
+    def _complete_link(
+        self, user, customer_id: str, now, customer_email: str = ''
+    ) -> bool:
         """
         Shared bookkeeping for a successful link, shared by the email and
         phone match paths in link_customer_to_user: stamp the row, clear the
         last error, and claim anything that was parked waiting for this
         user's Shopify identity.
+
+        customer_email is the matched Shopify customer's email exactly as
+        find_customer_by_email/find_customer_by_phone returned it ('' when
+        absent) — passed straight through to sync_customer_email so the
+        email backfill below never has to re-fetch the customer it was just
+        handed.
         """
         user.shopify_customer_id = customer_id
         user.shopify_linked_at = now
@@ -494,7 +502,174 @@ class ShopifyService:
             logger.error(
                 f"Pending missed-items claim failed for {user.email}: {e}"
             )
+
+        # WhatsApp-originated customers are created with a phone and NO
+        # email, and Shopify refuses to complete a draft-order invoice
+        # checkout against a customer with no email — those members cannot
+        # pay until someone adds an address by hand. The moment a link
+        # succeeds we also know the member's real email, so backfill it
+        # onto the Shopify record (write-only-into-empty; see
+        # sync_customer_email for the guard). Wrapped exactly like the two
+        # claims above: the link itself is the valuable outcome and must
+        # succeed even if this fails.
+        try:
+            self.sync_customer_email(
+                user, customer_id, user.email, current_email=customer_email
+            )
+        except Exception as e:
+            logger.error(f"Email backfill failed for {user.email}: {e}")
+
         return True
+
+    def backfill_customer_email(self, customer_id: str, email: str) -> Optional[str]:
+        """
+        Write `email` onto a Shopify customer via customerUpdate.
+
+        Exists because WhatsApp-originated customers are created with a
+        phone number and NO email — Shopify then refuses to complete a
+        draft-order invoice checkout against them, so those members cannot
+        pay until someone adds an address by hand. The moment the app learns
+        such a member's email (a link, or a later profile/phone edit), this
+        writes it onto the Shopify record so checkout starts working again.
+
+        This method does NOT check whether the customer already has an
+        email — it trusts the caller to only reach it once the current
+        value is already known to be empty. Use sync_customer_email below
+        instead of calling this directly; blindly overwriting a real
+        address here would detach a customer's existing order history and
+        notifications from them.
+
+        Returns:
+            'updated' on success.
+            'email_taken' when Shopify rejected the write because another
+                customer already holds that email. NOT a failure to retry —
+                reconciling two customers who both claim one email is a
+                human decision, and is never made here by calling
+                customerMerge, which is irreversible.
+            'failed' on any other userError or transport failure (already
+                logged inside this method / _graphql_request).
+        """
+        mutation = """
+        mutation backfillCustomerEmail($input: CustomerInput!) {
+            customerUpdate(input: $input) {
+                customer { id email }
+                userErrors { field message }
+            }
+        }
+        """
+        variables = {
+            "input": {
+                "id": f"gid://shopify/Customer/{customer_id}",
+                "email": email,
+            }
+        }
+
+        data = self._graphql_request(mutation, variables)
+        if not data:
+            return 'failed'
+
+        result = data.get("customerUpdate") or {}
+        user_errors = result.get("userErrors") or []
+        if user_errors:
+            # customerUpdate's userErrors are the plain Shopify `UserError`
+            # type (field + message only, no `code`/enum — confirmed
+            # against the Admin API docs for this mutation), so there is
+            # no stable error code to key off here. This is a STRING MATCH
+            # against Shopify's wording for "Email has already been
+            # taken", which is the fragile part of this whole path: if the
+            # email_taken marker ever stops appearing, check here first
+            # (Shopify having reworded the error) before assuming the
+            # write started silently succeeding — an error that fails to
+            # match still falls through to the 'failed' branch below,
+            # logged with the raw userErrors, never treated as success.
+            #
+            # `field` is the one semi-stable signal available and is
+            # preferred when present: it narrows out an unrelated
+            # "...already been taken" error that happens to share the
+            # wording (e.g. on an address, not the email) by requiring the
+            # field path to actually mention email. When Shopify reports
+            # no field for this error, there is nothing to narrow with, so
+            # this falls back to the message text alone.
+            def _is_email_taken(err):
+                message = (err.get('message') or '').lower()
+                if 'taken' not in message:
+                    return False
+                fields = err.get('field') or []
+                if fields:
+                    return any('email' in (f or '').lower() for f in fields)
+                return True
+
+            taken = any(_is_email_taken(err) for err in user_errors)
+            if taken:
+                logger.warning(
+                    f"Email backfill for Shopify customer {customer_id} "
+                    f"rejected: email already in use by another customer"
+                )
+                return 'email_taken'
+            logger.error(
+                f"Email backfill failed for Shopify customer {customer_id}: "
+                f"{user_errors}"
+            )
+            return 'failed'
+
+        logger.info(f"Backfilled email onto Shopify customer {customer_id}")
+        return 'updated'
+
+    def sync_customer_email(
+        self, user, customer_id: str, new_email: str,
+        current_email: str = None,
+    ) -> None:
+        """
+        Guarded entrypoint for backfill_customer_email: decides whether a
+        write is even safe, then records the outcome on `user` using the
+        same bookkeeping idiom as the rest of the linking logic.
+
+        Two callers, two ways of knowing the Shopify customer's current
+        email:
+          - _complete_link already has it on the dict
+            find_customer_by_email/find_customer_by_phone returned, so it
+            passes `current_email` straight through — no extra Shopify call.
+          - A profile or phone edit on an ALREADY-linked member has no such
+            dict (no lookup just happened), so the default
+            `current_email=None` makes this method fetch the live value via
+            get_customer() first. That one extra read is the price of
+            actually knowing, rather than guessing, whether a write is safe.
+
+        Never overwrites a non-empty email — that is the entire reason this
+        method exists rather than callers hitting backfill_customer_email
+        directly. On Shopify's "already taken" userError, records
+        'email_taken:<customer_id>' on user.shopify_link_last_error (same
+        shape as the existing 'phone_conflict:<id>' marker) instead of
+        treating it as a failure to retry, and never calls customerMerge to
+        resolve it — that merge is irreversible and the decision belongs to
+        a human, not this method.
+
+        Raises nothing itself, but callers still wrap calls to this method
+        in their own try/except (the "never let this break linking/a
+        profile save" rule) because it writes to the database, and an
+        unexpected failure there must not propagate either.
+        """
+        if not new_email:
+            return
+
+        if current_email is None:
+            fetched = self.get_customer(customer_id)
+            if fetched is None:
+                logger.warning(
+                    f"Could not fetch Shopify customer {customer_id} to "
+                    f"check its email before backfilling; skipping"
+                )
+                return
+            current_email = fetched.get('email') or ''
+
+        if (current_email or '').strip():
+            # Already has an email on file — never overwrite a real address.
+            return
+
+        result = self.backfill_customer_email(customer_id, new_email)
+        if result == 'email_taken':
+            user.shopify_link_last_error = f'email_taken:{customer_id}'
+            user.save(update_fields=['shopify_link_last_error'])
 
     def link_customer_to_user(self, user, email: str = None) -> bool:
         """
@@ -518,7 +693,9 @@ class ShopifyService:
              *different* non-empty email does not link
              ('phone_conflict:<customer_id>') and is left for manual review
              instead of silently merging two different people.
-          3. Otherwise, link (see _complete_link).
+          3. Otherwise, link (see _complete_link, which also backfills the
+             member's email onto the Shopify customer when it matched with
+             none — see sync_customer_email).
 
         Records the attempt on the user row regardless of outcome
         (shopify_link_attempted_at) along with why it failed
@@ -579,7 +756,9 @@ class ShopifyService:
                     ])
                     return False
 
-            return self._complete_link(user, customer_id, now)
+            return self._complete_link(
+                user, customer_id, now, customer.get('email') or ''
+            )
 
         user.shopify_link_attempted_at = now
         user.shopify_link_last_error = (

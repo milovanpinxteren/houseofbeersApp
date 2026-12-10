@@ -234,8 +234,11 @@ class ClaimPendingMissedTest(TestCase):
             username='link@example.com', email='link@example.com', password='x',
         )
 
+        # email matches the user's own so the new email-backfill hook in
+        # _complete_link sees a non-empty email and makes no Shopify call -
+        # this test is about the missed-items claim, not that feature.
         with patch.object(ShopifyService, 'find_customer_by_email',
-                          return_value={'id': 999999}):
+                          return_value={'id': 999999, 'email': 'link@example.com'}):
             linked = ShopifyService().link_customer_to_user(user)
 
         self.assertTrue(linked)
