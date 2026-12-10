@@ -250,6 +250,8 @@ export default {
     categoryRecommendationsHint: 'Personal picks based on your taste',
     categoryRaffle: 'Raffles & campaigns',
     categoryRaffleHint: 'Draw results, reminders and campaign updates',
+    categoryCommunity: 'Direct messages',
+    categoryCommunityHint: 'When someone sends you a message in the community',
     emailFallbackNote: 'Important messages such as your birthday gift are always sent by email as well.',
     prefsUnavailable: 'Notification settings could not be loaded. Please try again later.',
     saveError: 'That setting could not be saved. Please try again.',

@@ -255,6 +255,8 @@ export default {
     categoryRecommendationsHint: 'Persoonlijke tips op basis van jouw smaak',
     categoryRaffle: 'Verlotingen & acties',
     categoryRaffleHint: 'Trekkingen, herinneringen en actie-updates',
+    categoryCommunity: 'Directe berichten',
+    categoryCommunityHint: 'Als iemand je een bericht stuurt in de community',
     emailFallbackNote: 'Belangrijke berichten, zoals je verjaardagscadeau, sturen we altijd ook per e-mail.',
     prefsUnavailable: 'Je meldingsinstellingen konden niet worden geladen. Probeer het later opnieuw.',
     saveError: 'Deze instelling kon niet worden opgeslagen. Probeer het opnieuw.',

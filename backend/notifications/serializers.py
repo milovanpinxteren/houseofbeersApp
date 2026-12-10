@@ -36,7 +36,7 @@ class NotificationPreferenceSerializer(serializers.ModelSerializer):
         model = NotificationPreference
         fields = [
             'push_enabled', 'email_enabled',
-            'birthday', 'announcements', 'recommendations', 'raffle',
+            'birthday', 'announcements', 'recommendations', 'raffle', 'community',
             'updated_at',
         ]
         read_only_fields = ['updated_at']

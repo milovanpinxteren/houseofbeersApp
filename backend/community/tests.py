@@ -4,7 +4,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import IntegrityError, connection
-from django.test.utils import CaptureQueriesContext
+from django.test.utils import CaptureQueriesContext, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 
@@ -1199,3 +1199,194 @@ class GroupNotFoundBeforeForbiddenTests(APITestCase):
             f'/api/community/groups/{group.id}/messages/send/', {'content': 'hi'},
         )
         self.assertEqual(resp.status_code, 403)
+
+
+# --- DM push notifications ---
+#
+# Owner decision: DM pushes ONLY (no group messages, feed posts, comments or
+# forum/suggestion activity). Uses the shared notifications outbox - these
+# tests exercise the real `send_notification` path (webpush mocked, same
+# idiom as notifications/tests.py) rather than mocking it away, so a broken
+# wiring between community and notifications would actually fail.
+
+from notifications.models import (  # noqa: E402
+    NotificationDelivery, NotificationPreference, PushSubscription,
+)
+from community.views import _dm_message_preview, _notify_dm_recipient  # noqa: E402
+
+DM_VAPID_SETTINGS = dict(
+    VAPID_PUBLIC_KEY='test-public-key',
+    VAPID_PRIVATE_KEY='test-private-key',
+    VAPID_SUBJECT='mailto:test@houseofbeers.nl',
+)
+
+
+def make_push_subscription(user, n=1):
+    return PushSubscription.objects.create(
+        user=user,
+        endpoint=f'https://push.example.com/sub/{user.id}/{n}',
+        p256dh=f'p256dh-key-{n}',
+        auth=f'auth-key-{n}',
+    )
+
+
+@override_settings(**DM_VAPID_SETTINGS)
+class DmPushNotificationTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.alice = make_user('dmpush_alice')
+        self.bob = make_user('dmpush_bob')
+        self.conv, _ = Conversation.objects.get_or_create_between(self.alice, self.bob)
+        self.client = auth_client(self.alice)
+
+    def tearDown(self):
+        cache.clear()
+
+    def _send(self, content='hey bob'):
+        return self.client.post(
+            f'/api/community/conversations/{self.conv.id}/messages/send/',
+            {'content': content}, format='json',
+        )
+
+    @patch('notifications.services.webpush')
+    def test_send_creates_one_delivery_for_the_recipient(self, mock_webpush):
+        make_push_subscription(self.bob)
+
+        resp = self._send('hey bob')
+        self.assertEqual(resp.status_code, 201)
+        message_id = resp.data['id']
+
+        deliveries = NotificationDelivery.objects.filter(kind='community')
+        self.assertEqual(deliveries.count(), 1)
+        delivery = deliveries.first()
+        self.assertEqual(delivery.user_id, self.bob.id)
+        self.assertEqual(delivery.dedupe_key, f'dm-message:{message_id}')
+        self.assertEqual(delivery.data.get('tag'), f'dm-conversation:{self.conv.id}')
+        self.assertEqual(delivery.title, 'Dmpush_alice')
+        self.assertEqual(delivery.body, 'hey bob')
+        self.assertEqual(delivery.push_status, 'sent')
+
+    @patch('notifications.services.webpush')
+    def test_sender_never_gets_a_delivery(self, mock_webpush):
+        make_push_subscription(self.alice)
+        make_push_subscription(self.bob)
+
+        self._send('hey bob')
+
+        self.assertFalse(
+            NotificationDelivery.objects.filter(kind='community', user=self.alice).exists()
+        )
+
+    @patch('notifications.services.webpush')
+    def test_recipient_community_opt_out_blocks_push(self, mock_webpush):
+        make_push_subscription(self.bob)
+        pref = NotificationPreference.for_user(self.bob)
+        pref.community = False
+        pref.save(update_fields=['community'])
+
+        self._send('hey bob')
+
+        mock_webpush.assert_not_called()
+        delivery = NotificationDelivery.objects.get(kind='community')
+        self.assertEqual(delivery.push_status, 'skipped')
+
+    @patch('notifications.services.webpush')
+    def test_recipient_push_disabled_blocks_push(self, mock_webpush):
+        make_push_subscription(self.bob)
+        pref = NotificationPreference.for_user(self.bob)
+        pref.push_enabled = False
+        pref.save(update_fields=['push_enabled'])
+
+        self._send('hey bob')
+
+        mock_webpush.assert_not_called()
+
+    @patch('notifications.services.webpush')
+    def test_community_kind_never_emails_even_with_email_enabled_and_no_push(self, mock_webpush):
+        from django.core import mail
+        pref = NotificationPreference.for_user(self.bob)
+        pref.email_enabled = True
+        pref.save(update_fields=['email_enabled'])
+        mail.outbox = []
+        # No subscription for bob, so push cannot land - the hard "never
+        # email a DM" rule must still hold even though email is on and push
+        # failed (which would trigger the fallback for every other kind).
+
+        self._send('hey bob')
+
+        delivery = NotificationDelivery.objects.get(kind='community')
+        self.assertEqual(delivery.push_status, 'skipped')
+        self.assertEqual(delivery.email_status, 'skipped')
+        self.assertEqual(len(mail.outbox), 0)
+
+    @patch('notifications.services.webpush')
+    def test_duplicate_dedupe_key_blocks_a_second_push(self, mock_webpush):
+        make_push_subscription(self.bob)
+        message = Message.objects.create(conversation=self.conv, sender=self.alice, content='once')
+
+        _notify_dm_recipient(self.conv, message)
+        _notify_dm_recipient(self.conv, message)
+
+        self.assertEqual(
+            NotificationDelivery.objects.filter(dedupe_key=f'dm-message:{message.id}').count(), 1,
+        )
+        self.assertEqual(mock_webpush.call_count, 1)
+
+    @patch('notifications.services.webpush')
+    def test_inactive_recipient_gets_no_delivery_and_send_still_succeeds(self, mock_webpush):
+        deactivate(self.bob)
+
+        resp = self._send('hey bob')
+
+        self.assertEqual(resp.status_code, 201)
+        self.assertFalse(NotificationDelivery.objects.filter(kind='community').exists())
+
+    @patch('notifications.services.webpush')
+    def test_tag_is_per_conversation_not_per_message(self, mock_webpush):
+        make_push_subscription(self.bob)
+
+        self._send('first')
+        self._send('second')
+
+        tags = set(
+            NotificationDelivery.objects.filter(kind='community')
+            .values_list('data__tag', flat=True)
+        )
+        self.assertEqual(tags, {f'dm-conversation:{self.conv.id}'})
+
+
+class DmMessagePreviewTests(APITestCase):
+    """Pure unit tests for the push body text helper - no notification send."""
+
+    def setUp(self):
+        self.alice = make_user('preview_alice')
+        self.bob = make_user('preview_bob')
+        self.conv, _ = Conversation.objects.get_or_create_between(self.alice, self.bob)
+
+    def test_short_content_is_used_verbatim(self):
+        message = Message.objects.create(
+            conversation=self.conv, sender=self.alice, content='hoi, hoe gaat het?',
+        )
+        self.assertEqual(_dm_message_preview(message), 'hoi, hoe gaat het?')
+
+    def test_long_content_truncates_on_a_word_boundary(self):
+        content = ' '.join(['woord'] * 30)  # well over 120 chars
+        message = Message.objects.create(conversation=self.conv, sender=self.alice, content=content)
+
+        preview = _dm_message_preview(message)
+
+        self.assertLessEqual(len(preview), 124)
+        self.assertTrue(preview.endswith('...'))
+        self.assertNotIn(' ...', preview)  # no dangling space before the ellipsis
+
+    def test_beer_share_without_content_gets_a_fallback(self):
+        message = Message.objects.create(
+            conversation=self.conv, sender=self.alice, content='', beer_id='123',
+        )
+        self.assertEqual(_dm_message_preview(message), 'heeft een bier gedeeld')
+
+    def test_blank_content_without_a_beer_gets_a_generic_fallback(self):
+        message = Message.objects.create(
+            conversation=self.conv, sender=self.alice, content='   ',
+        )
+        self.assertEqual(_dm_message_preview(message), 'heeft je een bericht gestuurd')

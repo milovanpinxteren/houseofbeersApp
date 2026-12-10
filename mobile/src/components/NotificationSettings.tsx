@@ -147,6 +147,11 @@ export default function NotificationSettings() {
       label: t('notifications.categoryRaffle'),
       hint: t('notifications.categoryRaffleHint'),
     },
+    {
+      key: 'community',
+      label: t('notifications.categoryCommunity'),
+      hint: t('notifications.categoryCommunityHint'),
+    },
   ];
 
   function statusSubtitle(): string {

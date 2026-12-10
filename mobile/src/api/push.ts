@@ -30,10 +30,12 @@ export interface NotificationPreferences {
   announcements: boolean;
   recommendations: boolean;
   raffle: boolean;
+  community: boolean;
 }
 
 /** Per-category opt-outs the settings UI exposes. */
-export type NotificationCategory = 'birthday' | 'announcements' | 'recommendations' | 'raffle';
+export type NotificationCategory =
+  | 'birthday' | 'announcements' | 'recommendations' | 'raffle' | 'community';
 
 export async function getVapidPublicKey(): Promise<string> {
   const response = await apiFetch<VapidKeyResponse>('/notifications/vapid-public-key/');

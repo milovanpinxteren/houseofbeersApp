@@ -195,6 +195,30 @@ class PushDeliveryTests(TestCase):
         self.assertEqual(payload['tag'], 'custom-tag')
 
     @patch('notifications.services.webpush')
+    def test_tag_param_overrides_dedupe_key_tag(self, mock_webpush):
+        """The explicit `tag` kwarg (used by the DM push to collapse the tray
+        per conversation rather than per message) wins over the dedupe-key
+        default, and stays fully backward compatible when omitted."""
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='announcement', title='T', body='B',
+                          dedupe_key='announce:tag-param', tag='custom-conversation-tag')
+
+        payload = json.loads(mock_webpush.call_args.kwargs['data'])
+        self.assertEqual(payload['tag'], 'custom-conversation-tag')
+
+    @patch('notifications.services.webpush')
+    def test_tag_param_beats_a_tag_already_in_data(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='announcement', title='T', body='B',
+                          data={'tag': 'from-data'}, dedupe_key='announce:tag-both',
+                          tag='from-param')
+
+        payload = json.loads(mock_webpush.call_args.kwargs['data'])
+        self.assertEqual(payload['tag'], 'from-param')
+
+    @patch('notifications.services.webpush')
     def test_payload_url_defaults_to_root(self, mock_webpush):
         make_subscription(self.user)
 
@@ -408,6 +432,21 @@ class EmailPolicyTests(TestCase):
             self.user, kind='recommendations', title='Picks for you',
             body='Three beers we think you will like',
             dedupe_key='recs:1:2026-07',
+        )
+
+        self.assertEqual(delivery.push_status, 'skipped')
+        self.assertEqual(delivery.email_status, 'skipped')
+        self.assertEqual(len(mail.outbox), 0)
+
+    @patch('notifications.services.webpush')
+    def test_community_never_emails(self, mock_webpush):
+        # A DM is private and ephemeral - it must never become an email, even
+        # when push cannot land (no subscription here) and the user has
+        # opted into email generally.
+        delivery = send_notification(
+            self.user, kind='community', title='Mart',
+            body='hey, nog plek dit weekend?',
+            dedupe_key='dm-message:1',
         )
 
         self.assertEqual(delivery.push_status, 'skipped')
@@ -673,6 +712,8 @@ class DefaultPreferenceTests(TestCase):
         self.assertTrue(preference.birthday)
         self.assertTrue(preference.announcements)
         self.assertTrue(preference.recommendations)
+        self.assertTrue(preference.raffle)
+        self.assertTrue(preference.community)
 
     @patch('notifications.services.webpush')
     def test_default_user_gets_push(self, mock_webpush):
@@ -1042,7 +1083,7 @@ class KindSettingTests(TestCase):
         self.assertEqual(
             kinds,
             {'birthday_gift', 'announcement', 'recommendations',
-             'transactional', 'raffle'},
+             'transactional', 'raffle', 'community'},
         )
 
     def test_seeded_defaults_match_the_code_defaults(self):

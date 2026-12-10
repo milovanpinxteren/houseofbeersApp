@@ -73,6 +73,7 @@ class NotificationPreference(models.Model):
     announcements = models.BooleanField(default=True)
     recommendations = models.BooleanField(default=True)
     raffle = models.BooleanField(default=True)
+    community = models.BooleanField(default=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -108,6 +109,7 @@ class NotificationDelivery(models.Model):
         ('recommendations', 'Recommendations'),
         ('transactional', 'Transactional'),
         ('raffle', 'Raffle'),
+        ('community', 'Community'),
     ]
 
     # Per-message override of the per-kind email policy. Blank means "use the
@@ -178,6 +180,7 @@ class NotificationKindSetting(models.Model):
         ('recommendations', 'Beer recommendations'),
         ('transactional', 'Transactional (orders, rewards)'),
         ('raffle', 'Raffle (campaigns & draws)'),
+        ('community', 'Community (direct messages)'),
     ]
 
     kind = models.CharField(max_length=50, unique=True, choices=KIND_CHOICES)

@@ -35,6 +35,76 @@ def _may_moderate(user, author_id):
     return user.is_staff or author_id == user.id
 
 
+# --- DM push notifications ---
+#
+# DMs are the only community activity that pushes (owner decision — no pushes
+# for group messages, feed posts, comments or forum/suggestion activity).
+
+DM_PREVIEW_LIMIT = 120
+
+
+def _dm_message_preview(message):
+    """Push body: the message content truncated on a word boundary, or a
+    short fallback when there is no (or no usable) content, e.g. a beer
+    share sent without a caption."""
+    content = (message.content or '').strip()
+    if content:
+        if len(content) <= DM_PREVIEW_LIMIT:
+            return content
+        truncated = content[:DM_PREVIEW_LIMIT]
+        last_space = truncated.rfind(' ')
+        if last_space > 0:
+            truncated = truncated[:last_space]
+        return truncated.rstrip() + '...'
+    if message.beer_id:
+        return 'heeft een bier gedeeld'
+    return 'heeft je een bericht gestuurd'
+
+
+def _notify_dm_recipient(conversation, message):
+    """Push the other participant about a new DM.
+
+    Fires inline in the request (same convention as the service-to-service
+    grant notification in loyalty/services/grants.py — a per-user event push
+    triggered from a request path sends synchronously through the outbox
+    rather than via a Celery task). Never raises: a notification hiccup must
+    never fail sending the message itself.
+    """
+    try:
+        from urllib.parse import quote
+
+        from notifications.services import send_notification
+
+        recipient = conversation.get_other_user(message.sender)
+        if not recipient.is_active:
+            return
+
+        sender_profile = getattr(message.sender, 'community_profile', None)
+        sender_name = (
+            sender_profile.get_display_name() if sender_profile
+            else message.sender.first_name or 'Member'
+        )
+        send_notification(
+            recipient,
+            kind='community',
+            title=sender_name,
+            body=_dm_message_preview(message),
+            data={
+                'url': f'/conversation?conversationId={conversation.id}'
+                       f'&name={quote(sender_name)}',
+            },
+            dedupe_key=f'dm-message:{message.id}',
+            # Per-conversation, not per-message: a rapid back-and-forth
+            # replaces one tray notification instead of stacking.
+            tag=f'dm-conversation:{conversation.id}',
+        )
+    except Exception:
+        logger.exception(
+            f"DM push notification failed for conversation {conversation.id}, "
+            f"message {message.id}"
+        )
+
+
 class FeedCursorPagination(CursorPagination):
     page_size = 20
     ordering = ('-created_at', '-id')
@@ -476,6 +546,8 @@ class SendMessageView(APIView):
 
         from analytics.tracker import track
         track('community_message', user=request.user, conversation_id=conversation_id)
+
+        _notify_dm_recipient(conversation, message)
 
         return Response(MessageSerializer(message).data, status=status.HTTP_201_CREATED)
 

@@ -45,6 +45,11 @@ KIND_POLICY = {
     # Draw results/reminders: push first, email only when push missed. A
     # winner's prize code overrides this per-message with email_policy='always'.
     'raffle': EMAIL_FALLBACK,
+    # A DM is a private, ephemeral chat message - it must never become an
+    # email, whatever an operator sets on the admin-editable kind setting or
+    # passes as a per-message override. Callers sending this kind must never
+    # pass email_policy.
+    'community': EMAIL_NEVER,
 }
 
 # Unknown kinds behave like an announcement: push, email only if push failed.
@@ -61,6 +66,7 @@ KIND_CATEGORY = {
     'recommendations': 'recommendations',
     'transactional': None,
     'raffle': 'raffle',
+    'community': 'community',
 }
 
 DEFAULT_KIND_CATEGORY = 'announcements'
@@ -116,7 +122,8 @@ def push_enabled_for_kind(kind):
 
 
 def send_notification(user, *, kind, title, body, data=None, dedupe_key,
-                      email_subject=None, email_body=None, email_policy=None):
+                      email_subject=None, email_body=None, email_policy=None,
+                      tag=None):
     """Deliver one message to one user, idempotently on `dedupe_key`.
 
     Returns the NotificationDelivery row. Calling twice with the same
@@ -128,8 +135,16 @@ def send_notification(user, *, kind, title, body, data=None, dedupe_key,
     'always', 'fallback' or 'never'. None keeps the kind's own policy, so
     every existing caller is unaffected. The chosen policy is stored on the
     delivery row, so "why did this not get emailed?" is answerable later.
+
+    `tag` overrides the web-push tray tag (default: `_deliver_push` falls back
+    to `dedupe_key`, so every existing caller keeps stacking one notification
+    per distinct message). Pass this when several distinct dedupe keys should
+    still collapse into one tray slot - e.g. a back-and-forth DM conversation,
+    where `tag` is per-conversation but `dedupe_key` is per-message.
     """
     data = data or {}
+    if tag:
+        data = {**data, 'tag': tag}
 
     if email_policy is not None and email_policy not in EMAIL_POLICIES:
         raise ValueError(
