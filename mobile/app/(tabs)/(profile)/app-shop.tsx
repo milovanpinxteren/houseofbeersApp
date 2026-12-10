@@ -6,7 +6,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useLanguage } from '../../../src/context/LanguageContext';
 import { t } from '../../../src/i18n';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
-import { EmptyState, Screen, SkeletonCard } from '../../../src/components/ui';
+import { CardGrid, EmptyState, Screen, SkeletonCard } from '../../../src/components/ui';
 import {
   AppShopProduct,
   appShopEta,
@@ -281,11 +281,11 @@ export default function AppShopScreen() {
   return (
     <View style={styles.root}>
       <Stack.Screen options={{ title: t('discover.appShopTitle') }} />
-      {/* Single-column feed of sale-group cards: a feed-width cap (not the
-          960 a true dashboard grid could take) keeps each horizontal
-          image+body card proportioned instead of stretching the body text
-          far past the fixed-width image. */}
-      <Screen refreshing={refreshing} onRefresh={handleRefresh} maxContentWidth={720}>
+      {/* Sale-group headers stay full width; the product cards inside each
+          group render in a 2-column CardGrid at 600px+, so a group stops
+          being a single wide, short strip per product on desktop. 960
+          gives those two columns room to breathe. */}
+      <Screen refreshing={refreshing} onRefresh={handleRefresh} maxContentWidth={960}>
         {loading && (
           <View style={styles.skeletons}>
             <SkeletonCard />
@@ -342,91 +342,95 @@ export default function AppShopScreen() {
                 />
               </View>
             </Pressable>
-            {!isCollapsed && group.products.map((product) => {
-              const qty = cart[product.id] || 0;
-              return (
-                <Pressable
-                  key={product.id}
-                  onPress={() => setSelected(product)}
-                  style={({ pressed }) => [
-                    styles.card,
-                    isAppShopMissed(product) && styles.cardMissed,
-                    pressed && { opacity: 0.9 },
-                  ]}
-                >
-                  {product.image_url ? (
-                    <Image
-                      source={{ uri: product.image_url }}
-                      style={[styles.cardImage, isAppShopMissed(product) && styles.cardImageMissed]}
-                      resizeMode="cover"
-                    />
-                  ) : (
-                    <View style={[styles.cardImage, styles.cardImagePlaceholder]}>
-                      <Ionicons name="beer-outline" size={26} color={colors.textMuted} />
-                    </View>
-                  )}
-                  <View style={styles.cardBody}>
-                    <Text style={styles.cardTitle} numberOfLines={2}>
-                      {product.title}
-                    </Text>
-                    <View style={styles.chipRow}>
-                      {!!product.style && <Chip label={product.style} />}
-                      {!!product.volume && <Chip label={product.volume} />}
-                      {product.untappd_rating != null && (
-                        <View style={styles.ratingChip}>
-                          <Ionicons name="star" size={9} color={colors.background} />
-                          <Text style={styles.ratingChipText}>
-                            {product.untappd_rating.toFixed(2)}
-                          </Text>
-                        </View>
-                      )}
-                      {appShopEta(product) && (
-                        <View style={styles.etaChip}>
-                          <Ionicons name="time-outline" size={9} color={colors.primary} />
-                          <Text style={styles.etaChipText}>
-                            {t('discover.appShopEtaShort', {
-                              date: formatEtaDate(appShopEta(product)!, language),
-                            })}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-                    <View style={styles.cardFooter}>
-                      {!isAppShopMissed(product) ? (
-                        <>
-                          <Text style={styles.price}>
-                            €{Number(product.price).toFixed(2)}
-                            <Text style={styles.stock}>
-                              {'   '}
-                              {t('discover.appShopStock', { count: product.inventory })}
-                            </Text>
-                          </Text>
-                          <QuantityStepper
-                            quantity={qty}
-                            max={product.inventory}
-                            onChange={(delta) => adjustQuantity(product, delta)}
-                          />
-                        </>
+            {!isCollapsed && (
+              <CardGrid>
+                {group.products.map((product) => {
+                  const qty = cart[product.id] || 0;
+                  return (
+                    <Pressable
+                      key={product.id}
+                      onPress={() => setSelected(product)}
+                      style={({ pressed }) => [
+                        styles.card,
+                        isAppShopMissed(product) && styles.cardMissed,
+                        pressed && { opacity: 0.9 },
+                      ]}
+                    >
+                      {product.image_url ? (
+                        <Image
+                          source={{ uri: product.image_url }}
+                          style={[styles.cardImage, isAppShopMissed(product) && styles.cardImageMissed]}
+                          resizeMode="cover"
+                        />
                       ) : (
-                        <>
-                          <Text style={styles.priceMissed}>
-                            {product.sale_price != null && (
-                              <Text style={styles.priceStruck}>
-                                €{Number(product.sale_price).toFixed(2)}{'  '}
-                              </Text>
-                            )}
-                            €{Number(product.price).toFixed(2)}
-                          </Text>
-                          <Text style={styles.missedLabel}>
-                            {t('discover.appShopMissed')}
-                          </Text>
-                        </>
+                        <View style={[styles.cardImage, styles.cardImagePlaceholder]}>
+                          <Ionicons name="beer-outline" size={26} color={colors.textMuted} />
+                        </View>
                       )}
-                    </View>
-                  </View>
-                </Pressable>
-              );
-            })}
+                      <View style={styles.cardBody}>
+                        <Text style={styles.cardTitle} numberOfLines={2}>
+                          {product.title}
+                        </Text>
+                        <View style={styles.chipRow}>
+                          {!!product.style && <Chip label={product.style} />}
+                          {!!product.volume && <Chip label={product.volume} />}
+                          {product.untappd_rating != null && (
+                            <View style={styles.ratingChip}>
+                              <Ionicons name="star" size={9} color={colors.background} />
+                              <Text style={styles.ratingChipText}>
+                                {product.untappd_rating.toFixed(2)}
+                              </Text>
+                            </View>
+                          )}
+                          {appShopEta(product) && (
+                            <View style={styles.etaChip}>
+                              <Ionicons name="time-outline" size={9} color={colors.primary} />
+                              <Text style={styles.etaChipText}>
+                                {t('discover.appShopEtaShort', {
+                                  date: formatEtaDate(appShopEta(product)!, language),
+                                })}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        <View style={styles.cardFooter}>
+                          {!isAppShopMissed(product) ? (
+                            <>
+                              <Text style={styles.price}>
+                                €{Number(product.price).toFixed(2)}
+                                <Text style={styles.stock}>
+                                  {'   '}
+                                  {t('discover.appShopStock', { count: product.inventory })}
+                                </Text>
+                              </Text>
+                              <QuantityStepper
+                                quantity={qty}
+                                max={product.inventory}
+                                onChange={(delta) => adjustQuantity(product, delta)}
+                              />
+                            </>
+                          ) : (
+                            <>
+                              <Text style={styles.priceMissed}>
+                                {product.sale_price != null && (
+                                  <Text style={styles.priceStruck}>
+                                    €{Number(product.sale_price).toFixed(2)}{'  '}
+                                  </Text>
+                                )}
+                                €{Number(product.price).toFixed(2)}
+                              </Text>
+                              <Text style={styles.missedLabel}>
+                                {t('discover.appShopMissed')}
+                              </Text>
+                            </>
+                          )}
+                        </View>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </CardGrid>
+            )}
           </View>
           );
         })}

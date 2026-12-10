@@ -44,14 +44,18 @@ import {
   BirthdayReward,
 } from '../../src/api/loyalty';
 import { colors, spacing, borderRadius, fonts, type } from '../../src/theme/colors';
-import { ContentColumn, useToast } from '../../src/components/ui';
+import { CardGrid, ContentColumn, useToast } from '../../src/components/ui';
 import { RaffleSection } from '../../src/components/RaffleCard';
+import { useBreakpoint } from '../../src/hooks/useBreakpoint';
 
 type TabType = 'rewards' | 'history' | 'redemptions';
 
 export default function LoyaltyScreen() {
   const { user } = useAuth();
   const { language } = useLanguage();
+  // Drives the reward list's 2-column CardGrid + the image aspect swap
+  // below — never a module-scope Dimensions.get (see useBreakpoint.ts).
+  const { isMedium } = useBreakpoint();
   // The birthday-gift push links to /loyalty?tab=codes — the gift's code lives
   // in the Codes tab, and landing on Rewards is how people conclude it's gone.
   const { tab } = useLocalSearchParams<{ tab?: string }>();
@@ -305,10 +309,12 @@ export default function LoyaltyScreen() {
     >
       {/* This screen bypasses the shared Screen component (see its own
           pull-to-refresh / layout-animation needs), so the width cap is
-          applied directly here instead of via maxContentWidth. A feed of
-          reward/history cards reads best at the same cap as the other
-          card-feed screens. */}
-      <ContentColumn maxWidth={720}>
+          applied directly here instead of via maxContentWidth. 960 (not
+          720) gives the reward list's 2-column CardGrid room to breathe;
+          the history and codes tabs stay full-width single-column cards
+          inside that same wider cap — only the reward list opts into
+          columns. */}
+      <ContentColumn maxWidth={960}>
       {/* Points Balance Card — membership card look */}
       <View style={styles.balanceCard}>
         <View style={styles.cardBrandRow}>
@@ -479,93 +485,107 @@ export default function LoyaltyScreen() {
                         />
                       </View>
                     </TouchableOpacity>
-                    {!isCollapsed && category.rewards.map((reward) => (
-                      <View key={reward.id} style={styles.rewardCard}>
-                        {reward.image_url ? (
-                          <TouchableOpacity activeOpacity={0.9} onPress={() => setImageOverlay(reward.image_url)}>
-                            <Image source={{ uri: reward.image_url }} style={styles.rewardImage} resizeMode="cover" />
-                          </TouchableOpacity>
-                        ) : null}
-                        <View style={styles.rewardBody}>
-                          <View style={styles.rewardInfo}>
-                            <Text style={styles.rewardName}>{reward.name}</Text>
-                            {reward.description ? (
-                              <Text style={styles.rewardDescription}>{reward.description}</Text>
+                    {!isCollapsed && (
+                      <CardGrid>
+                        {category.rewards.map((reward) => (
+                          <View key={reward.id} style={styles.rewardCard}>
+                            {reward.image_url ? (
+                              <TouchableOpacity activeOpacity={0.9} onPress={() => setImageOverlay(reward.image_url)}>
+                                <Image
+                                  source={{ uri: reward.image_url }}
+                                  style={[styles.rewardImage, isMedium && styles.rewardImageGrid]}
+                                  resizeMode="cover"
+                                />
+                              </TouchableOpacity>
                             ) : null}
-                            <View style={styles.rewardMeta}>
-                              <Text style={styles.rewardType}>{reward.reward_type_display}</Text>
-                              {reward.discount_amount && (
-                                <Text style={styles.rewardValue}>€{parseFloat(reward.discount_amount)} off</Text>
-                              )}
-                              {reward.discount_percentage && (
-                                <Text style={styles.rewardValue}>{parseFloat(reward.discount_percentage)}% off</Text>
-                              )}
+                            <View style={styles.rewardBody}>
+                              <View style={styles.rewardInfo}>
+                                <Text style={styles.rewardName}>{reward.name}</Text>
+                                {reward.description ? (
+                                  <Text style={styles.rewardDescription}>{reward.description}</Text>
+                                ) : null}
+                                <View style={styles.rewardMeta}>
+                                  <Text style={styles.rewardType}>{reward.reward_type_display}</Text>
+                                  {reward.discount_amount && (
+                                    <Text style={styles.rewardValue}>€{parseFloat(reward.discount_amount)} off</Text>
+                                  )}
+                                  {reward.discount_percentage && (
+                                    <Text style={styles.rewardValue}>{parseFloat(reward.discount_percentage)}% off</Text>
+                                  )}
+                                </View>
+                              </View>
+                              <View style={styles.rewardAction}>
+                                <Text style={styles.pointsCost}>{reward.points_cost}</Text>
+                                <Text style={styles.pointsLabel}>{t('loyalty.points')}</Text>
+                                <TouchableOpacity
+                                  style={[
+                                    styles.redeemButton,
+                                    !reward.can_redeem && styles.redeemButtonDisabled,
+                                  ]}
+                                  onPress={() => handleRedeem(reward)}
+                                  disabled={!reward.can_redeem || isRedeeming === reward.id}
+                                >
+                                  <Text style={styles.redeemButtonText}>
+                                    {isRedeeming === reward.id ? '...' : t('loyalty.redeem')}
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
                             </View>
                           </View>
-                          <View style={styles.rewardAction}>
-                            <Text style={styles.pointsCost}>{reward.points_cost}</Text>
-                            <Text style={styles.pointsLabel}>{t('loyalty.points')}</Text>
-                            <TouchableOpacity
-                              style={[
-                                styles.redeemButton,
-                                !reward.can_redeem && styles.redeemButtonDisabled,
-                              ]}
-                              onPress={() => handleRedeem(reward)}
-                              disabled={!reward.can_redeem || isRedeeming === reward.id}
-                            >
-                              <Text style={styles.redeemButtonText}>
-                                {isRedeeming === reward.id ? '...' : t('loyalty.redeem')}
-                              </Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      </View>
-                    ))}
+                        ))}
+                      </CardGrid>
+                    )}
                   </View>
                 );
               })}
-              {rewardsData.uncategorized.map((reward) => (
-                <View key={reward.id} style={styles.rewardCard}>
-                  {reward.image_url ? (
-                    <TouchableOpacity activeOpacity={0.9} onPress={() => setImageOverlay(reward.image_url)}>
-                      <Image source={{ uri: reward.image_url }} style={styles.rewardImage} resizeMode="cover" />
-                    </TouchableOpacity>
-                  ) : null}
-                  <View style={styles.rewardBody}>
-                    <View style={styles.rewardInfo}>
-                      <Text style={styles.rewardName}>{reward.name}</Text>
-                      {reward.description ? (
-                        <Text style={styles.rewardDescription}>{reward.description}</Text>
-                      ) : null}
-                      <View style={styles.rewardMeta}>
-                        <Text style={styles.rewardType}>{reward.reward_type_display}</Text>
-                        {reward.discount_amount && (
-                          <Text style={styles.rewardValue}>€{parseFloat(reward.discount_amount)} off</Text>
-                        )}
-                        {reward.discount_percentage && (
-                          <Text style={styles.rewardValue}>{parseFloat(reward.discount_percentage)}% off</Text>
-                        )}
+              <CardGrid>
+                {rewardsData.uncategorized.map((reward) => (
+                  <View key={reward.id} style={styles.rewardCard}>
+                    {reward.image_url ? (
+                      <TouchableOpacity activeOpacity={0.9} onPress={() => setImageOverlay(reward.image_url)}>
+                        <Image
+                          source={{ uri: reward.image_url }}
+                          style={[styles.rewardImage, isMedium && styles.rewardImageGrid]}
+                          resizeMode="cover"
+                        />
+                      </TouchableOpacity>
+                    ) : null}
+                    <View style={styles.rewardBody}>
+                      <View style={styles.rewardInfo}>
+                        <Text style={styles.rewardName}>{reward.name}</Text>
+                        {reward.description ? (
+                          <Text style={styles.rewardDescription}>{reward.description}</Text>
+                        ) : null}
+                        <View style={styles.rewardMeta}>
+                          <Text style={styles.rewardType}>{reward.reward_type_display}</Text>
+                          {reward.discount_amount && (
+                            <Text style={styles.rewardValue}>€{parseFloat(reward.discount_amount)} off</Text>
+                          )}
+                          {reward.discount_percentage && (
+                            <Text style={styles.rewardValue}>{parseFloat(reward.discount_percentage)}% off</Text>
+                          )}
+                        </View>
+                      </View>
+                      <View style={styles.rewardAction}>
+                        <Text style={styles.pointsCost}>{reward.points_cost}</Text>
+                        <Text style={styles.pointsLabel}>{t('loyalty.points')}</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.redeemButton,
+                            !reward.can_redeem && styles.redeemButtonDisabled,
+                          ]}
+                          onPress={() => handleRedeem(reward)}
+                          disabled={!reward.can_redeem || isRedeeming === reward.id}
+                        >
+                          <Text style={styles.redeemButtonText}>
+                            {isRedeeming === reward.id ? '...' : t('loyalty.redeem')}
+                          </Text>
+                        </TouchableOpacity>
                       </View>
                     </View>
-                    <View style={styles.rewardAction}>
-                      <Text style={styles.pointsCost}>{reward.points_cost}</Text>
-                      <Text style={styles.pointsLabel}>{t('loyalty.points')}</Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.redeemButton,
-                          !reward.can_redeem && styles.redeemButtonDisabled,
-                        ]}
-                        onPress={() => handleRedeem(reward)}
-                        disabled={!reward.can_redeem || isRedeeming === reward.id}
-                      >
-                        <Text style={styles.redeemButtonText}>
-                          {isRedeeming === reward.id ? '...' : t('loyalty.redeem')}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
                   </View>
-                </View>
-              ))}
+                ))}
+              </CardGrid>
             </>
           )
         )}
@@ -1105,6 +1125,14 @@ const styles = StyleSheet.create({
   rewardImage: {
     width: '100%',
     height: 140,
+  },
+  // 2-column branch only (CardGrid, 600px+): a half-width card made the
+  // fixed 140px strip read as an even wider letterbox, so give the image a
+  // real aspect ratio instead. Phones never see this — isMedium is false
+  // below 600px, so rewardImage above still wins there.
+  rewardImageGrid: {
+    height: undefined,
+    aspectRatio: 4 / 3,
   },
   rewardBody: {
     flexDirection: 'row',
