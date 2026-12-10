@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { getTokens, clearTokens } from '../api/client';
-import { getMe, login as apiLogin, logout as apiLogout, register as apiRegister } from '../api/auth';
+import { getMe, login as apiLogin, logout as apiLogout, register as apiRegister, LinkStatus } from '../api/auth';
 import { syncExistingSubscription } from '../utils/webPush';
 
 interface User {
@@ -11,6 +11,7 @@ interface User {
   shopify_customer_id: string | null;
   birthdate?: string | null;
   birthdate_locked?: boolean;
+  link_status?: LinkStatus;
 }
 
 /**

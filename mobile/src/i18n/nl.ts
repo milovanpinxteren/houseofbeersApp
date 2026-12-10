@@ -193,6 +193,25 @@ export default {
     whatsappHint: 'Word lid van de groep voor sales en nieuws',
   },
 
+  // Home-kaart voor leden die de Shopify-koppeling niet kon vinden
+  // (`link_status` op GET /users/me/). Alleen needs_phone en needs_help
+  // tonen een kaart — zie LinkStatusCard voor waarom de andere drie statussen
+  // bewust niets laten zien.
+  linkStatus: {
+    needsPhoneTitle: 'We kunnen je bestellingen nog niet vinden',
+    needsPhoneBody: 'We hebben je account nog niet kunnen koppelen aan de webshop, dus zie je nu geen punten of bestellingen. Vul het telefoonnummer in waarmee je bij ons bestelt, dan zoeken we opnieuw.',
+    needsPhoneCta: 'Telefoonnummer toevoegen',
+    phonePlaceholder: 'Je telefoonnummer',
+    phoneSubmitCta: 'Koppelen',
+    phoneRequired: 'Vul een telefoonnummer in.',
+    phoneGenericError: 'Dat telefoonnummer kunnen we niet gebruiken. Probeer het in een ander formaat, bijvoorbeeld +31612345678.',
+    linkedSuccess: 'Gevonden! Je punten en bestellingen staan er weer.',
+    needsHelpTitle: 'We moeten iets bij je account controleren',
+    needsHelpBody: 'We hebben een account gevonden, maar kunnen het niet automatisch koppelen. Neem contact met ons op, dan zoeken we het voor je uit.',
+    needsHelpCta: 'Chat via WhatsApp',
+    needsHelpEmailCta: 'Of mail ons',
+  },
+
   // iOS Install Prompt
   install: {
     title: 'Installeer de App',

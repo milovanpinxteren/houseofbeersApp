@@ -43,6 +43,14 @@ interface LoginResponse {
   refresh: string;
 }
 
+/**
+ * Shopify-match outcome for the current member (`users/me/` field added
+ * alongside the home-screen "we can't find your orders" card). Only
+ * `needs_phone` and `needs_help` ever show UI — see LinkStatusCard for why
+ * `searching` and `api_error` deliberately render nothing.
+ */
+export type LinkStatus = 'linked' | 'needs_phone' | 'searching' | 'api_error' | 'needs_help';
+
 interface User {
   id: number;
   email: string;
@@ -54,6 +62,13 @@ interface User {
   birthdate?: string | null;
   birthdate_locked?: boolean;
   is_staff?: boolean;
+  link_status?: LinkStatus;
+}
+
+/** Response from `PATCH /users/me/phone/`. */
+export interface PhoneLinkResponse {
+  linked: boolean;
+  link_status: LinkStatus;
 }
 
 export async function register(data: RegisterData): Promise<RegisterResponse> {
@@ -131,5 +146,21 @@ export async function updateBirthdate(birthdate: string): Promise<User> {
   return apiFetch<User>('/users/me/birthdate/', {
     method: 'PATCH',
     body: JSON.stringify({ birthdate }),
+  });
+}
+
+/**
+ * Sets the phone number used to (re)try the Shopify match by phone, for
+ * members `GET /users/me/` reports as `link_status: 'needs_phone'`. The
+ * backend only ever matches against a customer whose own email agrees, so
+ * this cannot be used to attach a stranger's order history — phone is the
+ * only identity key accepted here, by design; there is deliberately no
+ * email-matching equivalent. A 400 means the number could not be parsed;
+ * callers should show that message inline, not clear what was typed.
+ */
+export async function updatePhone(phone: string): Promise<PhoneLinkResponse> {
+  return apiFetch<PhoneLinkResponse>('/users/me/phone/', {
+    method: 'PATCH',
+    body: JSON.stringify({ phone }),
   });
 }

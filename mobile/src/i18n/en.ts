@@ -188,6 +188,25 @@ export default {
     whatsappHint: 'Join the group for sales and news',
   },
 
+  // Home-screen card for members the Shopify matcher could not link
+  // (`link_status` on GET /users/me/). Only needs_phone and needs_help ever
+  // render a card — see LinkStatusCard for why the other three statuses
+  // deliberately show nothing.
+  linkStatus: {
+    needsPhoneTitle: "We can't find your orders yet",
+    needsPhoneBody: "We haven't been able to link your account to the webshop yet, so you don't see your points or orders. Add the phone number you use to order with us and we'll look again.",
+    needsPhoneCta: 'Add phone number',
+    phonePlaceholder: 'Your phone number',
+    phoneSubmitCta: 'Link',
+    phoneRequired: 'Enter a phone number.',
+    phoneGenericError: "We can't use that phone number. Try a different format, for example +31612345678.",
+    linkedSuccess: 'Found you! Your points and orders are back.',
+    needsHelpTitle: 'We need to check something on your account',
+    needsHelpBody: "We found an account, but can't link it automatically. Get in touch and we'll sort it out.",
+    needsHelpCta: 'Chat on WhatsApp',
+    needsHelpEmailCta: 'Or email us',
+  },
+
   // iOS Install Prompt
   install: {
     title: 'Install the App',

@@ -24,6 +24,7 @@ import { getLoyaltySummary, LoyaltySummary } from '../../src/api/loyalty';
 import { getOrders } from '../../src/api/orders';
 import IOSInstallPrompt from '../../src/components/IOSInstallPrompt';
 import { RaffleSection } from '../../src/components/RaffleCard';
+import { LinkStatusCard } from '../../src/components/LinkStatusCard';
 import { WHATSAPP_COMMUNITY_URL } from '../../src/constants/community';
 
 const notificationIcons: Record<string, keyof typeof Ionicons.glyphMap> = {
@@ -238,6 +239,12 @@ export default function HomeScreen() {
       </View>
 
       <IOSInstallPrompt />
+
+      {/* Account-match health: renders nothing for linked/searching/api_error
+          members (see LinkStatusCard for why) — only needs_phone and
+          needs_help ever show here. Independent of the notifications/events
+          fetch below, so it never waits on `loading`. */}
+      <LinkStatusCard />
 
       {loading ? (
         <View style={{ marginTop: spacing.lg }}>
