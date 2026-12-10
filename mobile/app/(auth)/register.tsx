@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, useWindowDimensions } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
 import { Link, router } from 'expo-router';
 import { useAuth } from '../../src/context/AuthContext';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { useBreakpoint } from '../../src/hooks/useBreakpoint';
 import { lookupSignupCode } from '../../src/api/auth';
 import {
   clearStoredSignupCode,
@@ -22,6 +23,7 @@ export default function RegisterScreen() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
+  const [phone, setPhone] = useState('');
   const [signupCode, setSignupCode] = useState('');
   const [showCodeField, setShowCodeField] = useState(false);
   const [bonusPoints, setBonusPoints] = useState(0);
@@ -33,8 +35,7 @@ export default function RegisterScreen() {
   // maxWidth below already caps the column at every width (harmless on
   // phones, since the window is narrower than 480 anyway); this breakpoint
   // only adds the extra vertical breathing room desktop needs.
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 900;
+  const { isDesktop } = useBreakpoint();
 
   // Pre-fill from the QR capture. The field stays hidden for everyone else:
   // registration is the app's most important funnel and an input almost
@@ -109,7 +110,7 @@ export default function RegisterScreen() {
       // members" at the person who just used it. The code is already in this
       // component's state, so a failed attempt can still be retried.
       await clearStoredSignupCode();
-      const result = await register(email, password, firstName, lastName, code);
+      const result = await register(email, password, firstName, lastName, code, phone);
       // The welcome bonus is reported by the register response only, so it
       // travels to the next screen as a param.
       router.replace({
@@ -167,6 +168,21 @@ export default function RegisterScreen() {
               autoCapitalize="words"
               returnKeyType="next"
             />
+          </View>
+
+          <View style={styles.phoneField}>
+            <TextInput
+              style={styles.input}
+              placeholder={t('auth.phone')}
+              placeholderTextColor={colors.textMuted}
+              value={phone}
+              onChangeText={setPhone}
+              keyboardType="phone-pad"
+              autoComplete="tel"
+              textContentType="telephoneNumber"
+              returnKeyType="next"
+            />
+            <Text style={styles.phoneHint}>{t('auth.phoneHint')}</Text>
           </View>
 
           <TextInput
@@ -328,6 +344,14 @@ const styles = StyleSheet.create({
     // to shrink below ~445px and the second field hangs off a phone screen.
     // Native is unaffected, which is why this only ever showed up in the PWA.
     minWidth: 0,
+  },
+  phoneField: {
+    gap: spacing.xs,
+  },
+  phoneHint: {
+    color: colors.textMuted,
+    fontSize: 12,
+    paddingHorizontal: spacing.xs,
   },
   codeField: {
     gap: spacing.xs,

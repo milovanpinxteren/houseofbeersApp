@@ -281,7 +281,11 @@ export default function AppShopScreen() {
   return (
     <View style={styles.root}>
       <Stack.Screen options={{ title: t('discover.appShopTitle') }} />
-      <Screen refreshing={refreshing} onRefresh={handleRefresh}>
+      {/* Single-column feed of sale-group cards: a feed-width cap (not the
+          960 a true dashboard grid could take) keeps each horizontal
+          image+body card proportioned instead of stretching the body text
+          far past the fixed-width image. */}
+      <Screen refreshing={refreshing} onRefresh={handleRefresh} maxContentWidth={720}>
         {loading && (
           <View style={styles.skeletons}>
             <SkeletonCard />

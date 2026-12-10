@@ -324,7 +324,10 @@ export default function RecommendationsScreen() {
 
   if (isLoading) {
     return (
-      <Screen scroll={false} padded={false}>
+      // Stat header + horizontally scrolling beer-card carousels: a moderate
+      // cap (same value across every return in this screen, so the column
+      // doesn't jump width between loading/building/error/loaded states).
+      <Screen scroll={false} padded={false} maxContentWidth={720}>
         <View style={styles.loadingHint}>
           <ActivityIndicator size="small" color={colors.primary} />
           <View style={styles.loadingHintText}>
@@ -362,7 +365,7 @@ export default function RecommendationsScreen() {
 
   if (isBuildingProfile) {
     return (
-      <Screen scroll={false}>
+      <Screen scroll={false} maxContentWidth={720}>
         <View style={styles.centerContainer}>
           <ActivityIndicator size="large" color={colors.primary} />
           <Text style={styles.buildingTitle}>{t('recommendations.buildingProfile')}</Text>
@@ -374,7 +377,7 @@ export default function RecommendationsScreen() {
 
   if (error) {
     return (
-      <Screen scroll={false}>
+      <Screen scroll={false} maxContentWidth={720}>
         <View style={styles.centerContainer}>
           <EmptyState
             icon="alert-circle-outline"
@@ -399,7 +402,7 @@ export default function RecommendationsScreen() {
   );
 
   return (
-    <Screen padded={false} refreshing={isRefreshing} onRefresh={handleRefresh}>
+    <Screen padded={false} refreshing={isRefreshing} onRefresh={handleRefresh} maxContentWidth={720}>
       {/* Profile source + quick stats */}
       <Card variant="elevated" style={styles.headerCard} padded={false}>
         <View style={styles.profileRow}>

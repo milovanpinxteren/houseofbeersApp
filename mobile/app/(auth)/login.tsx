@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
 import { Link, router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { useBreakpoint } from '../../src/hooks/useBreakpoint';
 import { t } from '../../src/i18n';
 import { colors, spacing, borderRadius } from '../../src/theme/colors';
 
@@ -18,11 +19,9 @@ export default function LoginScreen() {
   const { login } = useAuth();
   const { language } = useLanguage();
   // Desktop visitors land here straight from the Shopify account icon, so the
-  // form needs its own composed layout above 900px instead of stretching to
-  // fill the browser window. useWindowDimensions (not the module-scope
-  // Dimensions.get used elsewhere) keeps this reactive to a live resize.
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 900;
+  // form needs its own composed layout above the shared desktop breakpoint
+  // instead of stretching to fill the browser window.
+  const { isDesktop } = useBreakpoint();
 
   async function handleLogin() {
     setErrorMessage('');

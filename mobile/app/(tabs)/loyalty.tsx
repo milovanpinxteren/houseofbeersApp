@@ -44,7 +44,7 @@ import {
   BirthdayReward,
 } from '../../src/api/loyalty';
 import { colors, spacing, borderRadius, fonts, type } from '../../src/theme/colors';
-import { useToast } from '../../src/components/ui';
+import { ContentColumn, useToast } from '../../src/components/ui';
 import { RaffleSection } from '../../src/components/RaffleCard';
 
 type TabType = 'rewards' | 'history' | 'redemptions';
@@ -303,6 +303,12 @@ export default function LoyaltyScreen() {
         />
       }
     >
+      {/* This screen bypasses the shared Screen component (see its own
+          pull-to-refresh / layout-animation needs), so the width cap is
+          applied directly here instead of via maxContentWidth. A feed of
+          reward/history cards reads best at the same cap as the other
+          card-feed screens. */}
+      <ContentColumn maxWidth={720}>
       {/* Points Balance Card — membership card look */}
       <View style={styles.balanceCard}>
         <View style={styles.cardBrandRow}>
@@ -776,6 +782,7 @@ export default function LoyaltyScreen() {
           </TouchableOpacity>
         </Pressable>
       </Modal>
+      </ContentColumn>
     </ScrollView>
   );
 }

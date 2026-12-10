@@ -1,5 +1,5 @@
-import { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ReactNode, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing } from '../../theme/colors';
 import { Badge } from './Badge';
@@ -23,13 +23,27 @@ export function ListItem({
   icon, iconColor = colors.primary, label, subtitle,
   badge, right, chevron = true, onPress, last,
 }: ListItemProps) {
+  // Hover/focus affordance only applies when the row is actually pressable
+  // — rows rendered with no onPress (chevron={false}, no handler) must not
+  // look clickable. Hover and focus are no-ops on iOS/Android (those events
+  // never fire there), so the native render path is unaffected.
+  const [isHovered, setIsHovered] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+
   return (
     <Pressable
       onPress={onPress}
       disabled={!onPress}
+      onHoverIn={Platform.OS === 'web' && onPress ? () => setIsHovered(true) : undefined}
+      onHoverOut={Platform.OS === 'web' && onPress ? () => setIsHovered(false) : undefined}
+      onFocus={Platform.OS === 'web' && onPress ? () => setIsFocused(true) : undefined}
+      onBlur={Platform.OS === 'web' && onPress ? () => setIsFocused(false) : undefined}
       style={({ pressed }) => [
         styles.row,
         !last && styles.divider,
+        onPress && styles.webCursor,
+        isHovered && !pressed && onPress && styles.webHover,
+        isFocused && onPress && styles.webFocus,
         pressed && onPress && { backgroundColor: colors.surfaceHigh },
       ]}
     >
@@ -84,4 +98,23 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: 2,
   },
+  // Web-only; each resolves to {} on native so merging it is a no-op there.
+  // A lighter tint than the `pressed` background above, so hover reads as
+  // "about to be pressed" rather than duplicating the press feedback.
+  webCursor: {
+    ...(Platform.OS === 'web' ? { cursor: 'pointer' } : {}),
+  } as any,
+  webHover: {
+    ...(Platform.OS === 'web' ? { backgroundColor: colors.primary + '0A' } : {}),
+  } as any,
+  webFocus: {
+    ...(Platform.OS === 'web'
+      ? {
+          outlineWidth: 2,
+          outlineColor: colors.primary,
+          outlineStyle: 'solid',
+          outlineOffset: -2,
+        }
+      : {}),
+  } as any,
 });

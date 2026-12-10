@@ -23,7 +23,7 @@ import {
   UntappdProfile,
 } from '../../../src/api/recommendations';
 import { colors, spacing, borderRadius, fonts, type } from '../../../src/theme/colors';
-import { Button, Card, useToast } from '../../../src/components/ui';
+import { Button, Card, ContentColumn, useToast } from '../../../src/components/ui';
 
 export default function ConnectUntappdScreen() {
   const router = useRouter();
@@ -170,6 +170,10 @@ export default function ConnectUntappdScreen() {
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
       >
+        {/* This screen bypasses the shared Screen component (its own
+            KeyboardAvoidingView), so the cap is the shared ContentColumn
+            directly, keeping the same 480 this form already used. */}
+        <ContentColumn maxWidth={480}>
         {/* Hero */}
         <View style={styles.hero}>
           <View style={styles.heroIconCircle}>
@@ -234,6 +238,7 @@ export default function ConnectUntappdScreen() {
           <Text style={styles.untappdLinkText}>{t('recommendations.dontHaveUntappd')}</Text>
           <Ionicons name="open-outline" size={15} color={colors.primary} />
         </Pressable>
+        </ContentColumn>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -252,9 +257,9 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: spacing.lg,
-    maxWidth: 480,
-    width: '100%',
-    alignSelf: 'center',
+    // Width cap lives on the ContentColumn wrapping this content now (see
+    // the render method) instead of here, so it's the one shared mechanism
+    // instead of a screen-local maxWidth.
   },
 
   // Hero

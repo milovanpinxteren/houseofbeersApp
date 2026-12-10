@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
 import { Link, router } from 'expo-router';
 import { requestPasswordReset } from '../../src/api/auth';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { useBreakpoint } from '../../src/hooks/useBreakpoint';
 import { t } from '../../src/i18n';
 import { colors, spacing, borderRadius } from '../../src/theme/colors';
 
@@ -14,10 +15,9 @@ export default function ForgotPasswordScreen() {
   // Subscribe so the screen re-renders when the language changes.
   useLanguage();
   // Desktop visitors can land here from the Shopify account icon too. Cap
-  // the column above 900px instead of letting it stretch the full browser
-  // window; useWindowDimensions keeps it reactive to a live resize.
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 900;
+  // the column above the shared desktop breakpoint instead of letting it
+  // stretch the full browser window.
+  const { isDesktop } = useBreakpoint();
 
   async function handleSubmit() {
     setErrorMessage('');

@@ -195,7 +195,10 @@ export default function HomeScreen() {
   };
 
   return (
-    <Screen refreshing={refreshing} onRefresh={onRefresh}>
+    // Dashboard of repeated cards (notifications, events, the 2x2 shortcut
+    // grid) — a moderate cap keeps the tiles from stretching into oversized
+    // squares on a wide browser window.
+    <Screen refreshing={refreshing} onRefresh={onRefresh} maxContentWidth={720}>
       {/* Brand hero: the shop interior from houseofbeers.nl with the
           greeting overlaid — the webshop's welcome, in app form. */}
       <ImageBackground

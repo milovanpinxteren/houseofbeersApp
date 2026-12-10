@@ -142,7 +142,9 @@ export default function ProfileScreen() {
   const initials = getUserInitials(user) ?? '?';
 
   return (
-    <Screen refreshing={isRefreshing} onRefresh={handleRefresh}>
+    // Account/preferences lists read like a settings page — a narrower
+    // column than the default keeps the ListItem rows from stretching.
+    <Screen refreshing={isRefreshing} onRefresh={handleRefresh} maxContentWidth={720}>
       {/* Identity */}
       <Card style={styles.identityCard} onPress={openEditProfile}>
         <View style={styles.identityRow}>

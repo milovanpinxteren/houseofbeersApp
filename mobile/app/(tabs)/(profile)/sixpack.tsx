@@ -485,7 +485,11 @@ export default function SixpackScreen() {
 
   if (phase === 'wizard') {
     return (
-      <Screen>
+      // Form-like wizard cards and, once spinning, a 2-up reel grid — a
+      // moderate cap keeps either from stretching uncomfortably wide. Both
+      // phases of this screen share one cap so switching between them
+      // doesn't jump the column width.
+      <Screen maxContentWidth={720}>
         <Text style={s.intro}>{t('sixpack.wizardIntro')}</Text>
 
         <Card style={s.wizardCard}>
@@ -589,7 +593,8 @@ export default function SixpackScreen() {
   const filledCount = slots.filter(Boolean).length;
 
   return (
-    <Screen>
+    // Same cap as the wizard phase above — see that comment.
+    <Screen maxContentWidth={720}>
       <View style={s.reelGrid}>
         {slots.map((slot, i) => (
           <Reel

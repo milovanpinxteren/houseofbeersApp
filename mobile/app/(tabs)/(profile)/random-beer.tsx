@@ -129,7 +129,9 @@ export default function RandomBeerScreen() {
   const isSpinning = phase === 'spinning';
 
   return (
-    <Screen>
+    // A single centered "stage" card plus a filter card — narrow like the
+    // auth forms reads better than letting the stage card sprawl.
+    <Screen maxContentWidth={480}>
       <Text style={s.intro}>{t('randomBeer.intro')}</Text>
 
       {/* Stage: idle prompt / spinning animation / revealed beer */}

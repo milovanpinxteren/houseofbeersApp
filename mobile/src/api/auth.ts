@@ -8,6 +8,10 @@ interface RegisterData {
   last_name?: string;
   /** Flyer code (?ref=CODE or typed by hand). Never blocks registration. */
   signup_code?: string;
+  /** Optional second join key to the member's Shopify account (besides
+   * email). Never blocks registration — an unparseable value is kept raw
+   * server-side. */
+  phone?: string;
 }
 
 export interface SignupCodeInfo {

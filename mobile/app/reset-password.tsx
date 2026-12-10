@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { confirmPasswordReset } from '../src/api/auth';
 import { useLanguage } from '../src/context/LanguageContext';
+import { useBreakpoint } from '../src/hooks/useBreakpoint';
 import { t } from '../src/i18n';
 import { colors, spacing, borderRadius } from '../src/theme/colors';
 
@@ -23,10 +24,9 @@ export default function ResetPasswordScreen() {
   useLanguage();
   // This is THE reset form (see app/CLAUDE.md note on this file) and reset
   // emails get opened on whatever device is at hand, laptop included. Cap
-  // the column above 900px instead of letting it stretch the full browser
-  // window; useWindowDimensions keeps it reactive to a live resize.
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 900;
+  // the column above the shared desktop breakpoint instead of letting it
+  // stretch the full browser window.
+  const { isDesktop } = useBreakpoint();
 
   useEffect(() => {
     if (!uid || !token) {

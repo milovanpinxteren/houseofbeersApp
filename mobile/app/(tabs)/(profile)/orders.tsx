@@ -20,7 +20,7 @@ import {
   MissedSale,
 } from '../../../src/api/orders';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
-import { EmptyState, SkeletonCard } from '../../../src/components/ui';
+import { ContentColumn, EmptyState, SkeletonCard } from '../../../src/components/ui';
 import { PickupSection } from '../../../src/components/PickupSection';
 import { DraftOrdersSection } from '../../../src/components/DraftOrdersSection';
 import { MissedItemsBlock } from '../../../src/components/MissedItemsBlock';
@@ -745,6 +745,11 @@ export default function OrdersScreen() {
 
   return (
     <View style={styles.container}>
+      {/* This screen bypasses the shared Screen component (its own search
+          header + FlatList), so the width cap is applied directly here. A
+          feed of order cards reads best at the same cap as the other
+          card-feed screens. */}
+      <ContentColumn maxWidth={720}>
       <FlatList
         data={matches}
         keyExtractor={(m) => m.order.id.toString()}
@@ -935,6 +940,7 @@ export default function OrdersScreen() {
         }}
         contentContainerStyle={styles.listContent}
       />
+      </ContentColumn>
     </View>
   );
 }

@@ -20,6 +20,7 @@ import { useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { useAuth } from '../../../src/context/AuthContext';
 import { useLanguage } from '../../../src/context/LanguageContext';
+import { useBreakpoint } from '../../../src/hooks/useBreakpoint';
 import { t } from '../../../src/i18n';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
 import { Skeleton, useToast } from '../../../src/components/ui';
@@ -168,9 +169,12 @@ export default function LivestreamScreen() {
   // Responsive layout: phones (<600) keep the classic stacked layout
   // untouched; medium windows cap the video height so chat keeps room;
   // wide windows (desktop PWA, admins) go two-column YouTube-style.
-  const { width: winWidth, height: winHeight } = useWindowDimensions();
-  const isWide = winWidth >= 900;
-  const isMedium = winWidth >= 600 && winWidth < 900;
+  const { height: winHeight } = useWindowDimensions();
+  const { isDesktop: isWide, isMedium: isMediumUp } = useBreakpoint();
+  // The shared hook's isMedium is ">=600" (inclusive of desktop); this
+  // screen needs the exclusive 600-900 band, so narrow it here instead of
+  // teaching the hook a third, screen-specific threshold.
+  const isMedium = isMediumUp && !isWide;
   const videoCapWidth = isWide
     ? Math.round((winHeight * 0.6 * 16) / 9)
     : isMedium

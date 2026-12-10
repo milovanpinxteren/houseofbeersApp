@@ -457,6 +457,8 @@ export default {
     confirmPassword: 'Confirm Password',
     firstName: 'First Name',
     lastName: 'Last Name',
+    phone: 'Phone number (optional)',
+    phoneHint: "We only use this to find your webshop account when your email doesn't match.",
     forgotPassword: 'Forgot Password?',
     noAccount: "Don't have an account?",
     haveAccount: 'Already have an account?',

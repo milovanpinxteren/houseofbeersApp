@@ -34,7 +34,8 @@ interface AuthContextType {
     password: string,
     firstName?: string,
     lastName?: string,
-    signupCode?: string
+    signupCode?: string,
+    phone?: string
   ) => Promise<RegisterResult>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -98,7 +99,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     password: string,
     firstName?: string,
     lastName?: string,
-    signupCode?: string
+    signupCode?: string,
+    phone?: string
   ): Promise<RegisterResult> {
     const response = await apiRegister({
       email,
@@ -109,6 +111,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Sent as typed; the backend normalizes and decides. An unusable code
       // is recorded for attribution and simply wins no bonus.
       signup_code: signupCode || undefined,
+      // Also sent as typed - the backend normalizes it (and never blocks
+      // registration on an unparseable value).
+      phone: phone || undefined,
     });
     await login(email, password);
     // Older backends (and a response shape that ever changes) must not break

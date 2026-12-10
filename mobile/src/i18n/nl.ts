@@ -462,6 +462,8 @@ export default {
     confirmPassword: 'Bevestig wachtwoord',
     firstName: 'Voornaam',
     lastName: 'Achternaam',
+    phone: 'Telefoonnummer (optioneel)',
+    phoneHint: 'We gebruiken dit alleen om je webshopaccount te vinden als je e-mailadres niet overeenkomt.',
     forgotPassword: 'Wachtwoord vergeten?',
     noAccount: 'Nog geen account?',
     haveAccount: 'Heb je al een account?',

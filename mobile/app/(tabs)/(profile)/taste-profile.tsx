@@ -181,7 +181,10 @@ export default function TasteProfileScreen() {
 
   if (isLoading) {
     return (
-      <Screen scroll={false}>
+      // Stat tiles + a fixed-size radar chart + lists: a moderate cap, kept
+      // the same across every return in this screen so the column doesn't
+      // jump width between loading/error/loaded states.
+      <Screen scroll={false} maxContentWidth={720}>
         <View style={styles.skeletonHeader}>
           <Skeleton width={42} height={42} radius={14} />
           <View style={{ flex: 1 }}>
@@ -206,7 +209,7 @@ export default function TasteProfileScreen() {
 
   if (error) {
     return (
-      <Screen scroll={false}>
+      <Screen scroll={false} maxContentWidth={720}>
         <View style={styles.centerContainer}>
           <EmptyState
             icon="alert-circle-outline"
@@ -221,7 +224,7 @@ export default function TasteProfileScreen() {
   }
 
   return (
-    <Screen refreshing={isRefreshing} onRefresh={handleRefresh}>
+    <Screen refreshing={isRefreshing} onRefresh={handleRefresh} maxContentWidth={720}>
       {/* Profile Source */}
       <Card variant="elevated" style={styles.sourceCard}>
         <View style={styles.sourceRow}>
