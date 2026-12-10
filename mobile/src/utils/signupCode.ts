@@ -14,6 +14,15 @@ import * as Linking from 'expo-linking';
  * invisible to the installed app. That is why the register screen shows the
  * Actiecode field instead of hiding it — the code is printed next to the QR
  * so it can be typed back in.
+ *
+ * Storage vs. routing: the STORED code is a content hint only — it survives
+ * across visits so the register screen can prefill the Actiecode field even
+ * after a detour through login. It must never drive a navigation decision,
+ * because it never expires and never clears itself: a code captured once from
+ * an old flyer link would otherwise hijack every later launch of the bare
+ * root URL, forever. Routing decisions use only the code seen on the CURRENT
+ * launch URL (the return value of `ensureSignupCodeCaptured()`), never
+ * `getStoredSignupCode()`.
  */
 const SIGNUP_CODE_KEY = 'signup_code';
 
@@ -61,10 +70,10 @@ export function parseSignupCodeFromUrl(url: string | null): string {
   }
 }
 
-async function captureFromLaunchUrl(): Promise<void> {
+async function captureFromLaunchUrl(): Promise<string> {
   const url = await Linking.getInitialURL();
   const code = parseSignupCodeFromUrl(url);
-  if (!code) return;
+  if (!code) return '';
 
   await storeSignupCode(code);
 
@@ -82,19 +91,27 @@ async function captureFromLaunchUrl(): Promise<void> {
       window.location.pathname + (query ? `?${query}` : '') + window.location.hash
     );
   }
+
+  return code;
 }
 
-let capturePromise: Promise<void> | null = null;
+let capturePromise: Promise<string> | null = null;
 
 /**
  * Capture `?ref=CODE` exactly once per app launch, and hand every caller the
  * same promise. Anything that reads the stored code during startup must await
  * this first, otherwise it races the capture and sees an empty store.
+ *
+ * Resolves to the code found on THIS launch URL ('' when there was none) —
+ * not the stored value. Use this for routing. For prefill, read the stored
+ * code separately (`getStoredSignupCode`); it can be non-empty even when this
+ * resolves to '', e.g. a return visit with no `ref` in the URL.
  */
-export function ensureSignupCodeCaptured(): Promise<void> {
+export function ensureSignupCodeCaptured(): Promise<string> {
   if (!capturePromise) {
     capturePromise = captureFromLaunchUrl().catch(() => {
       // A malformed launch URL must never block startup.
+      return '';
     });
   }
   return capturePromise;
