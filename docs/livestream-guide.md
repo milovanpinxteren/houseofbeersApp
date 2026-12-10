@@ -18,6 +18,53 @@ Je komt er via de knop **Regie** op de Events-lijst in de admin.
 
 ---
 
+## Toegang voor een vervangende operator
+
+Draait iemand anders de avond (bijvoorbeeld omdat je er zelf niet bent), dan
+heeft die persoon een admin-account nodig met **Staff status** aan. De
+regie-pagina zelf controleert niets meer dan dat; elke knop erop controleert
+wel een eigen rechtenvinkje. Geef daarom geen superuser, maar een groep.
+
+**Maak de groep eenmalig aan:** Admin → **Authentication and Authorization**
+→ **Groups** → **Add group**, naam `Livestream-operator`, en zet precies deze
+rechten in **Chosen permissions**:
+
+| Zoek in de lijst op | Vink aan | Waarvoor nodig |
+|---|---|---|
+| `events \| event` | Can view event, Can change event | **Zet live**, **Beëindig**, leden uitsluiten |
+| `events \| raffle` | Can view, **Can add**, Can change raffle | Loterij aanmaken op regie, trekken, beleid, winnaars afhandelen |
+| `events \| auction item` | Can view, Can change auction item | Veilingitem activeren en sluiten, afhandeling, factuur |
+
+`Can add raffle` is echt nodig: zonder dat recht kan de operator tijdens de
+avond geen loterij meer bijmaken op de regie-pagina.
+
+**Geef de persoon toegang:** Admin → **Users** → de gebruiker → **Staff
+status** aanvinken, en onder **Groups** de groep `Livestream-operator`
+toevoegen. Zet **Superuser status** uit.
+
+Wat *niet* nodig is: rechten op loyalty, users of orders. Een puntenprijs
+wordt uitgekeerd door de trekking zelf, dus `events | raffle: change` dekt dat
+al.
+
+### Twee dingen om te weten voordat je dit uitdeelt
+
+1. **Staff status alleen geeft al toegang tot de Puntentool, de Campagne
+   Studio en het analytics-dashboard.** Die drie controleren bewust alléén of
+   iemand staff is en negeren de rechtenvinkjes. Je kunt ze dus niet met
+   permissies dichtzetten: een vervangende operator kan ook handmatig punten
+   toekennen en campagnes starten. Spreek dat af, of laat het als code-wijziging
+   oppakken (de gates zitten in `loyalty/admin.py`, `analytics/admin.py` en
+   `loyalty/points_tool_views.py`).
+2. **De knop "Verstuur factuur" in Afhandeling stuurt een echte e-mail naar de
+   klant.** Die zit in dezelfde rechten als de rest van de afhandeling, dus de
+   operator kan hem indrukken. Benoem dat expliciet als iemand voor het eerst
+   een avond draait.
+
+**Na de avond:** haal **Staff status** weer weg als het een eenmalige
+vervanging was. De groep mag blijven staan voor de volgende keer.
+
+---
+
 ## Voorbereiding (dagen vooraf)
 
 1. Ga naar **Admin** → **Events** → **Events** en klik rechtsboven op
