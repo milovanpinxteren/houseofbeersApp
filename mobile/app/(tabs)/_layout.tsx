@@ -10,6 +10,7 @@ import { useState, useCallback, useEffect } from 'react';
 import { getFavorites } from '../../src/api/recommendations';
 import { getUnreadCount } from '../../src/api/community';
 import { HeaderProfileButton } from '../../src/components/HeaderProfileButton';
+import { useBreakpoint } from '../../src/hooks/useBreakpoint';
 
 function LogoTitle() {
   return (
@@ -74,6 +75,18 @@ const TAB_ITEM_MARGIN_V = 4;
 const HEADER_HEIGHT = 72;
 
 /**
+ * Left-rail width on desktop web (>= BREAKPOINT_DESKTOP).
+ *
+ * react-navigation's own sidebar default (`getDefaultSidebarWidth`) is a
+ * drawer-sized 360pt, meant for a drawer full of long labels — far too wide
+ * for four short tab labels beside a 26pt icon. 220 is just enough for the
+ * icon, its gap, and the longest label ("Community" in Oswald condensed at
+ * the existing 11px tabBarLabelStyle) plus the bar's own uikit padding
+ * (15pt start/end), with room to spare.
+ */
+const RAIL_WIDTH = 220;
+
+/**
  * One tab icon: outline when idle, filled when focused.
  *
  * The active state itself is carried by the highlight behind the whole tab
@@ -119,6 +132,13 @@ export default function TabsLayout() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const [unreadCount, setUnreadCount] = useState(0);
+  const { isDesktop } = useBreakpoint();
+
+  // Platform.OS === 'web' keeps this false on every native build, even an
+  // iPad in landscape that is wide enough to cross BREAKPOINT_DESKTOP: the
+  // rail is a web-only layout, native must stay byte-identical to the
+  // existing bottom bar regardless of width.
+  const isDesktopRail = Platform.OS === 'web' && isDesktop;
 
   const refreshBadges = useCallback(() => {
     getUnreadCount()
@@ -134,6 +154,49 @@ export default function TabsLayout() {
     const unsubscribe = navigation.addListener('state', refreshBadges);
     return unsubscribe;
   }, [navigation, refreshBadges]);
+
+  // @react-navigation/bottom-tabs (7.15+) renders a left/right nav-rail
+  // natively when tabBarPosition is 'left'/'right' — same BottomTabBar,
+  // BottomTabItem and TabBarIcon as the bottom bar, just laid out in a
+  // column instead of a row (see BottomTabView: it switches the outer
+  // flexDirection to 'row' and puts the tab bar before the screen content,
+  // so the content area is never underneath it). That means every
+  // tabBarIcon/tabBarLabel/tabBarActiveBackgroundColor/tabBarItemStyle
+  // option below already applies unchanged to the rail: nothing icon- or
+  // badge-related has to be duplicated for the two orientations, only the
+  // bar's own container style differs (width/border instead of
+  // height/border). The `href: null` screens (profile, favorites, the two
+  // nested-stack groups) are hidden via tabBarItemStyle: { display: 'none' }
+  // (set by expo-router's href shortcut in TabsClient), which collapses to
+  // zero size in a column exactly like it does in a row today — no extra
+  // filtering needed for the rail.
+  const tabBarStyle = isDesktopRail
+    ? {
+        backgroundColor: colors.surfaceLow,
+        borderRightWidth: 1,
+        borderRightColor: 'rgba(213, 200, 173, 0.08)',
+        width: RAIL_WIDTH,
+        // Overrides react-navigation's own 360pt drawer-width default
+        // (getDefaultSidebarWidth), which would otherwise win as the
+        // larger of the two since minWidth is a lower bound.
+        minWidth: RAIL_WIDTH,
+      }
+    : {
+        backgroundColor: colors.surfaceLow,
+        // Beige at 8%: just enough to draw the bar's top edge when a screen
+        // scrolls a light surface right up against it. Elevation alone left
+        // the boundary ambiguous on the darker screens.
+        borderTopWidth: 1,
+        borderTopColor: 'rgba(213, 200, 173, 0.08)',
+        // Grow by the device's bottom inset so the bar sits above the
+        // system gesture/navigation area instead of underneath it.
+        // See TAB_BAR_HEIGHT for the vertical budget; the bar's own padding
+        // is deliberately small because the highlight's margin now supplies
+        // most of the breathing room.
+        height: TAB_BAR_HEIGHT + insets.bottom,
+        paddingTop: 2,
+        paddingBottom: 4 + insets.bottom,
+      };
 
   return (
     <Tabs
@@ -153,22 +216,19 @@ export default function TabsLayout() {
         // filled icon stays the brightest thing in the bar.
         tabBarActiveBackgroundColor: 'rgba(213, 200, 173, 0.14)',
         tabBarItemStyle: styles.tabItem,
-        tabBarStyle: {
-          backgroundColor: colors.surfaceLow,
-          // Beige at 8%: just enough to draw the bar's top edge when a screen
-          // scrolls a light surface right up against it. Elevation alone left
-          // the boundary ambiguous on the darker screens.
-          borderTopWidth: 1,
-          borderTopColor: 'rgba(213, 200, 173, 0.08)',
-          // Grow by the device's bottom inset so the bar sits above the
-          // system gesture/navigation area instead of underneath it.
-          // See TAB_BAR_HEIGHT for the vertical budget; the bar's own padding
-          // is deliberately small because the highlight's margin now supplies
-          // most of the breathing room.
-          height: TAB_BAR_HEIGHT + insets.bottom,
-          paddingTop: 2,
-          paddingBottom: 4 + insets.bottom,
-        },
+        // 'left' lays the same bar out as a column instead of a row (see the
+        // tabBarStyle comment above). Below BREAKPOINT_DESKTOP, and on every
+        // native build, this is exactly 'bottom' — the untouched default.
+        tabBarPosition: isDesktopRail ? 'left' : 'bottom',
+        // Forced explicitly only for the rail: react-navigation's own
+        // heuristic for beside-icon vs below-icon sums a per-route max width
+        // (including the hidden href:null routes) against the window width,
+        // which is the wrong basis here. Leaving it undefined off the rail
+        // keeps the exact pre-existing below-icon behaviour (including
+        // whatever it already does in native landscape, which this task
+        // does not touch).
+        tabBarLabelPosition: isDesktopRail ? 'beside-icon' : undefined,
+        tabBarStyle,
         // The bar is fixed-height, so labels must not follow the system font
         // scale: on phones with enlarged text the scaled label overflowed the
         // bar and its descenders (g, j, y) were clipped.
