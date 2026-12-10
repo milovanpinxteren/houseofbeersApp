@@ -22,6 +22,7 @@ from .serializers import (
     PasswordResetRequestSerializer,
     PasswordResetConfirmSerializer,
     BirthdateSerializer,
+    PhoneSerializer,
 )
 from .models import SignupCode
 from .services import ShopifyService
@@ -233,6 +234,78 @@ class UserBirthdateView(APIView):
         logger.info(f"Birthdate set for {user.email}")
 
         return Response(UserSerializer(user).data)
+
+
+class UserPhoneView(APIView):
+    """
+    Add or correct the current user's phone number after registration.
+
+    Modeled on UserBirthdateView (same permission class, same shape, same
+    error style), but with no set-once lock: a mistyped number must stay
+    correctable, and this is also how a member retries after a
+    'phone_conflict' or 'not_found' outcome with a different number.
+
+    Unlike RegisterSerializer.phone (see PhoneSerializer's docstring), an
+    unparseable number here is a hard 400 — the member is explicitly
+    submitting this value to find their orders, so silently storing
+    something we cannot search Shopify with would be a worse outcome than
+    an account whose phone field happens to be blank.
+
+    This endpoint only ever writes `user.phone` / `user.phone_e164` and
+    then calls the SAME link_customer_to_user path everything else uses
+    (via ShopifyService.resync_user) — the duplicate guard and the
+    phone/email conflict policy in that method are unchanged and unbypassed.
+    There is deliberately no email input anywhere on this endpoint: letting
+    a member supply an arbitrary email to search by would hand them anyone
+    else's order history and points balance for the price of typing their
+    email.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request):
+        user = request.user
+
+        serializer = PhoneSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        user.phone = serializer.validated_data['phone']
+        user.phone_e164 = serializer.normalized_phone['e164']
+        user.save(update_fields=['phone', 'phone_e164'])
+
+        # Attempt a link immediately so the member gets an answer in this
+        # same request instead of waiting for the nightly sweep. Best
+        # effort: link_customer_to_user already records its own
+        # attempted_at/last_error on every path it reaches (not_found,
+        # api_error, duplicate, phone_conflict, or success) — this
+        # try/except only covers a failure before it got that far (e.g.
+        # ShopifyService() itself raising), same precedent as
+        # UserSyncShopifyView and RegisterView.
+        linked = False
+        try:
+            service = ShopifyService()
+            linked = service.resync_user(user)
+        except Exception as e:
+            logger.error(
+                f"Shopify link attempt after phone update failed for "
+                f"{user.email}: {e}"
+            )
+            user.shopify_link_attempted_at = timezone.now()
+            user.shopify_link_last_error = 'api_error'
+            user.save(update_fields=[
+                'shopify_link_attempted_at', 'shopify_link_last_error',
+            ])
+
+        logger.info(f"Phone updated for {user.email}; linked={linked}")
+
+        return Response({
+            'linked': linked,
+            # Reuses User.link_status (see its docstring) rather than
+            # recomputing the five-way derivation here - and, same rule as
+            # UserSerializer, shopify_link_last_error itself never appears
+            # in this response.
+            'link_status': user.link_status,
+            'phone': user.phone,
+        })
 
 
 class UserSyncShopifyView(APIView):

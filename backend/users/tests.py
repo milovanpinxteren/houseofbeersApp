@@ -1932,3 +1932,271 @@ class SignupCodeTests(APITestCase):
             self.code.qr_url,
             'https://app.houseofbeers.nl/?ref=FLYER-UTRECHT',
         )
+
+
+class LinkStatusModelTests(APITestCase):
+    """User.link_status — the single source of truth for the five-way
+    derivation. Exercised directly on the model, not through the API, so
+    the serializer tests below can stay focused on exposure/leakage."""
+
+    def _user(self, **overrides):
+        count = User.objects.count()
+        defaults = {
+            'username': f'linkstatus{count}@example.com',
+            'email': f'linkstatus{count}@example.com',
+            'password': 'pw12345!',
+        }
+        defaults.update(overrides)
+        return User.objects.create_user(**defaults)
+
+    def test_linked_when_shopify_customer_id_is_set(self):
+        user = self._user(shopify_customer_id='123')
+        self.assertEqual(user.link_status, 'linked')
+
+    def test_needs_help_on_duplicate_error(self):
+        user = self._user(shopify_link_last_error='duplicate:45')
+        self.assertEqual(user.link_status, 'needs_help')
+
+    def test_needs_help_on_phone_conflict_error(self):
+        user = self._user(shopify_link_last_error='phone_conflict:9956715888978')
+        self.assertEqual(user.link_status, 'needs_help')
+
+    def test_api_error_when_last_error_is_exactly_api_error(self):
+        user = self._user(shopify_link_last_error='api_error')
+        self.assertEqual(user.link_status, 'api_error')
+
+    def test_needs_phone_when_unlinked_with_no_phone_on_file(self):
+        user = self._user(shopify_link_last_error='not_found')
+        self.assertEqual(user.phone_e164, '')
+        self.assertEqual(user.link_status, 'needs_phone')
+
+    def test_needs_phone_when_never_even_attempted(self):
+        """No shopify_link_last_error at all (never tried) is still
+        unlinked-with-no-phone, same bucket as a recorded not_found."""
+        user = self._user()
+        self.assertEqual(user.link_status, 'needs_phone')
+
+    def test_searching_when_unlinked_but_a_phone_is_on_file(self):
+        user = self._user(
+            shopify_link_last_error='not_found',
+            phone='+31612345678', phone_e164='+31612345678',
+        )
+        self.assertEqual(user.link_status, 'searching')
+
+    def test_linked_wins_even_with_a_stale_error_string(self):
+        """shopify_customer_id is checked first - a leftover error from
+        before the eventual successful link must not override 'linked'."""
+        user = self._user(
+            shopify_customer_id='999', shopify_link_last_error='not_found',
+        )
+        self.assertEqual(user.link_status, 'linked')
+
+
+class LinkStatusSerializerTests(APITestCase):
+    """link_status on UserSerializer, and the no-leak guarantee."""
+
+    def setUp(self):
+        self.url = reverse('user_me')
+
+    def _login(self, user):
+        self.client.force_authenticate(user=user)
+
+    def test_linked_user_reports_linked(self):
+        user = User.objects.create_user(
+            username='serlinked@example.com', email='serlinked@example.com',
+            password='pw12345!', shopify_customer_id='77',
+        )
+        self._login(user)
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['link_status'], 'linked')
+
+    def test_duplicate_error_reports_needs_help(self):
+        user = User.objects.create_user(
+            username='serneedshelp@example.com', email='serneedshelp@example.com',
+            password='pw12345!',
+        )
+        user.shopify_link_last_error = 'duplicate:45'
+        user.save(update_fields=['shopify_link_last_error'])
+        self._login(user)
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['link_status'], 'needs_help')
+
+    def test_phone_conflict_error_reports_needs_help(self):
+        user = User.objects.create_user(
+            username='serphoneconflict@example.com',
+            email='serphoneconflict@example.com', password='pw12345!',
+        )
+        user.shopify_link_last_error = 'phone_conflict:9956715888978'
+        user.save(update_fields=['shopify_link_last_error'])
+        self._login(user)
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['link_status'], 'needs_help')
+
+    def test_api_error_reports_api_error(self):
+        user = User.objects.create_user(
+            username='serapierror@example.com', email='serapierror@example.com',
+            password='pw12345!',
+        )
+        user.shopify_link_last_error = 'api_error'
+        user.save(update_fields=['shopify_link_last_error'])
+        self._login(user)
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['link_status'], 'api_error')
+
+    def test_no_phone_reports_needs_phone(self):
+        user = User.objects.create_user(
+            username='serneedsphone@example.com', email='serneedsphone@example.com',
+            password='pw12345!',
+        )
+        self._login(user)
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['link_status'], 'needs_phone')
+
+    def test_phone_on_file_reports_searching(self):
+        user = User.objects.create_user(
+            username='sersearching@example.com', email='sersearching@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        user.shopify_link_last_error = 'not_found'
+        user.save(update_fields=['shopify_link_last_error'])
+        self._login(user)
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['link_status'], 'searching')
+
+    def test_raw_link_error_never_appears_anywhere_in_the_response(self):
+        """The whole point of link_status: the raw error string - which
+        leaks another user's id or a Shopify customer id - must never
+        reach the client, in this field or any other."""
+        user = User.objects.create_user(
+            username='sernoleak@example.com', email='sernoleak@example.com',
+            password='pw12345!',
+        )
+        user.shopify_link_last_error = 'phone_conflict:9956715888978'
+        user.save(update_fields=['shopify_link_last_error'])
+        self._login(user)
+
+        response = self.client.get(self.url)
+
+        self.assertNotIn('shopify_link_last_error', response.data)
+        body = str(response.data)
+        self.assertNotIn('phone_conflict', body)
+        self.assertNotIn('9956715888978', body)
+
+
+class UserPhoneEndpointTests(APITestCase):
+    """PATCH /api/users/me/phone/"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='phoneendpoint@example.com', email='phoneendpoint@example.com',
+            password='SuperSecret123!',
+        )
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse('user_phone')
+        patcher = patch('users.views.ShopifyService')
+        self.mock_shopify_cls = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.mock_service = self.mock_shopify_cls.return_value
+
+    def test_requires_authentication(self):
+        self.client.force_authenticate(user=None)
+        response = self.client.patch(
+            self.url, {'phone': '+31612345678'}, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_valid_phone_is_saved_and_normalized(self):
+        self.mock_service.resync_user.return_value = False
+
+        response = self.client.patch(
+            self.url, {'phone': '+31612345678'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.phone, '+31612345678')
+        self.assertEqual(self.user.phone_e164, '+31612345678')
+
+    def test_plus32_number_is_accepted(self):
+        self.mock_service.resync_user.return_value = False
+
+        response = self.client.patch(
+            self.url, {'phone': '+32470123456'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.phone_e164, '+32470123456')
+
+    def test_unparseable_number_is_rejected_and_phone_left_unchanged(self):
+        """Deliberate contrast with RegisterSerializer: here the member is
+        explicitly submitting this number to find their orders, so an
+        unparseable value is a hard 400, not a silent no-op store."""
+        self.user.phone = 'original'
+        self.user.phone_e164 = ''
+        self.user.save(update_fields=['phone', 'phone_e164'])
+
+        response = self.client.patch(
+            self.url, {'phone': 'not-a-phone-number'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('phone', response.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.phone, 'original')
+        self.mock_service.resync_user.assert_not_called()
+
+    def test_triggers_a_link_attempt_and_reports_linked_true(self):
+        self.mock_service.resync_user.return_value = True
+
+        def fake_resync(user):
+            user.shopify_customer_id = '555'
+            return True
+        self.mock_service.resync_user.side_effect = fake_resync
+
+        response = self.client.patch(
+            self.url, {'phone': '+31612345678'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['linked'])
+        self.assertEqual(response.data['link_status'], 'linked')
+        self.mock_service.resync_user.assert_called_once()
+
+    def test_phone_match_with_different_email_reports_needs_help(self):
+        """A phone whose Shopify match belongs to a different email must
+        still result in no link - link_customer_to_user's conflict policy
+        is called unmodified via resync_user."""
+        def fake_resync(user):
+            user.shopify_link_last_error = 'phone_conflict:9956715888978'
+            return False
+        self.mock_service.resync_user.side_effect = fake_resync
+
+        response = self.client.patch(
+            self.url, {'phone': '+31612345678'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data['linked'])
+        self.assertEqual(response.data['link_status'], 'needs_help')
+        # And the no-leak guarantee holds here too.
+        self.assertNotIn('phone_conflict', str(response.data))
+
+    def test_not_found_reports_searching_once_a_phone_is_on_file(self):
+        def fake_resync(user):
+            user.shopify_link_last_error = 'not_found'
+            return False
+        self.mock_service.resync_user.side_effect = fake_resync
+
+        response = self.client.patch(
+            self.url, {'phone': '+31612345678'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data['linked'])
+        self.assertEqual(response.data['link_status'], 'searching')

@@ -173,6 +173,59 @@ class User(AbstractUser):
         self.last_active_at = now
         return True
 
+    # link_status values. Five, and exactly five: the home-screen card that
+    # explains an unlinked account switches on these, never on the raw
+    # shopify_link_last_error string (see link_status below for why).
+    LINK_STATUS_LINKED = 'linked'
+    LINK_STATUS_NEEDS_HELP = 'needs_help'
+    LINK_STATUS_API_ERROR = 'api_error'
+    LINK_STATUS_NEEDS_PHONE = 'needs_phone'
+    LINK_STATUS_SEARCHING = 'searching'
+
+    @property
+    def link_status(self) -> str:
+        """
+        One of five coarse categories derived from shopify_customer_id and
+        shopify_link_last_error, for the app's "no points/orders yet" home
+        card. This is the SINGLE SOURCE OF TRUTH for that derivation — the
+        serializer's `link_status` field and the phone endpoint's response
+        both call this property rather than re-deriving it.
+
+        SECURITY: shopify_link_last_error itself must never reach the
+        client. 'duplicate:<other_user_id>' leaks another member's internal
+        user id; 'phone_conflict:<shopify_customer_id>' leaks a Shopify
+        customer id. Both are PII-adjacent identifiers that have no business
+        in a mobile app response. link_status exists precisely so the
+        client learns the CATEGORY (needs manual help vs. needs a phone
+        number vs. a transient API failure) without ever seeing the
+        identifiers baked into the raw error string. Do not add a
+        serializer field, admin API, or log line that echoes
+        shopify_link_last_error back to a member-facing surface.
+
+        - 'linked': shopify_customer_id is set.
+        - 'needs_help': unlinked, and the last error is a conflict a human
+          has to resolve (another user already holds that Shopify customer,
+          or a phone match hit a different person's email).
+        - 'api_error': unlinked, and the last link attempt failed because
+          Shopify itself didn't answer (not a genuine "no such customer").
+        - 'needs_phone': unlinked, no conflict/API error, and there is no
+          phone number on file yet to try as the second join key.
+        - 'searching': unlinked, no conflict/API error, and a phone number
+          IS on file — the nightly sweep (or a retry) may still find a
+          match.
+        """
+        if self.shopify_customer_id:
+            return self.LINK_STATUS_LINKED
+
+        error = self.shopify_link_last_error or ''
+        if error.startswith('duplicate:') or error.startswith('phone_conflict:'):
+            return self.LINK_STATUS_NEEDS_HELP
+        if error == 'api_error':
+            return self.LINK_STATUS_API_ERROR
+        if not self.phone_e164:
+            return self.LINK_STATUS_NEEDS_PHONE
+        return self.LINK_STATUS_SEARCHING
+
     @property
     def birthdate_locked(self) -> bool:
         """
