@@ -1,6 +1,7 @@
 from datetime import date, timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import requests
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 from django.utils import timezone
@@ -719,6 +720,244 @@ class FindCustomerByEmailTests(APITestCase):
         self.assertFalse(service.email_lookup_failed)
 
 
+class ShopifyThrottleRetryTests(APITestCase):
+    """
+    429 handling for the REST helpers (_request, _paginated_request),
+    mirroring ThrottleRetryTests for _graphql_request in
+    test_shopify_fulfillment.py. All Shopify traffic here is mocked at the
+    requests.request boundary (both helpers funnel through the shared
+    _send_with_retry, which always calls requests.request, even
+    _paginated_request's GETs) - everything else in this file mocks
+    _request/_paginated_request themselves one layer up.
+    """
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def _response(self, status_code=200, payload=None, headers=None):
+        response = MagicMock()
+        response.status_code = status_code
+        response.headers = headers or {}
+        if status_code >= 400:
+            response.raise_for_status.side_effect = (
+                requests.exceptions.HTTPError(response=response)
+            )
+            response.text = 'throttled'
+        else:
+            response.raise_for_status.return_value = None
+            response.json.return_value = payload
+        return response
+
+    # --- _request -----------------------------------------------------
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_request_429_then_success_is_retried(self, mock_request, mock_sleep):
+        service = self._service()
+        mock_request.side_effect = [
+            self._response(429),
+            self._response(200, {'customers': []}),
+        ]
+        result = service._request('GET', 'customers/search.json', retries=3)
+
+        self.assertEqual(result, {'customers': []})
+        self.assertEqual(mock_request.call_count, 2)
+        mock_sleep.assert_called_once()
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_request_honours_retry_after_header(self, mock_request, mock_sleep):
+        service = self._service()
+        mock_request.side_effect = [
+            self._response(429, headers={'Retry-After': '7'}),
+            self._response(200, {'ok': True}),
+        ]
+        service._request('GET', 'customers/search.json', retries=3)
+
+        mock_sleep.assert_called_once_with(7.0)
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_request_falls_back_to_growing_sleep_without_retry_after(
+        self, mock_request, mock_sleep
+    ):
+        """No Retry-After header: fall back to the same 1.5 * attempt
+        backoff _graphql_request uses."""
+        service = self._service()
+        mock_request.side_effect = [
+            self._response(429),
+            self._response(429),
+            self._response(200, {'ok': True}),
+        ]
+        service._request('GET', 'customers/search.json', retries=3)
+
+        mock_sleep.assert_any_call(1.5)
+        mock_sleep.assert_any_call(3.0)
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_request_budget_exhausted_returns_none(self, mock_request, mock_sleep):
+        service = self._service()
+        mock_request.side_effect = [
+            self._response(429),
+            self._response(429),
+        ]
+        result = service._request('GET', 'customers/search.json', retries=1)
+
+        self.assertIsNone(result)
+        self.assertEqual(mock_request.call_count, 2)
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_request_default_is_retries_off(self, mock_request, mock_sleep):
+        """No caller passes retries today; the default must not retry at
+        all, so every existing caller's behaviour is unchanged."""
+        service = self._service()
+        mock_request.side_effect = [self._response(429)]
+        result = service._request('GET', 'customers/search.json')
+
+        self.assertIsNone(result)
+        self.assertEqual(mock_request.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    @patch('users.services.shopify.requests.request')
+    def test_exhausted_retry_budget_surfaces_as_api_error(self, mock_request):
+        """
+        End-to-end with the default (retries=0) budget: a single 429 is
+        already 'budget exhausted' and must still return None - never
+        raise, never silently look like 'not found' - so
+        link_customer_to_user keeps recording 'api_error', exactly as it
+        does for any other _request failure.
+        """
+        user = User.objects.create_user(
+            username='throttled', email='throttled@example.com', password='pw12345!'
+        )
+        service = self._service()
+        mock_request.side_effect = [self._response(429)]
+
+        linked = service.link_customer_to_user(user)
+
+        self.assertFalse(linked)
+        self.assertTrue(service.email_lookup_failed)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, 'api_error')
+
+    # --- _paginated_request --------------------------------------------
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_paginated_request_429_mid_pagination_is_retried_not_truncated(
+        self, mock_request, mock_sleep
+    ):
+        """
+        A 429 on a LATER page must be retried in place, not treated as
+        'no more pages' - silently returning only page 1 here would read
+        to a caller as "that's all the orders", exactly the dangerous
+        failure mode this change exists to prevent.
+        """
+        service = self._service()
+        page1 = self._response(
+            200, {'orders': [{'id': 1}]},
+            headers={'Link': '<https://x.test/orders.json?page=2>; rel="next"'},
+        )
+        throttled = self._response(429)
+        page2 = self._response(200, {'orders': [{'id': 2}]})
+        mock_request.side_effect = [page1, throttled, page2]
+
+        result = service._paginated_request('orders.json?limit=250', retries=2)
+
+        self.assertEqual([o['id'] for o in result], [1, 2])
+        self.assertEqual(mock_request.call_count, 3)
+        mock_sleep.assert_called_once()
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_paginated_request_default_is_retries_off(self, mock_request, mock_sleep):
+        """No existing caller passes retries; a 429 must still truncate
+        exactly as before when the feature isn't opted into."""
+        service = self._service()
+        mock_request.side_effect = [self._response(429)]
+
+        result = service._paginated_request('orders.json?limit=250')
+
+        self.assertEqual(result, [])
+        self.assertEqual(mock_request.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    @patch('users.services.shopify.requests.request')
+    def test_paginated_request_raise_on_error_still_reraises_non_429(
+        self, mock_request
+    ):
+        """raise_on_error's contract (re-raise vs. return partial results)
+        must survive the new retry wrapping unchanged for ordinary (non-429)
+        failures."""
+        service = self._service()
+        mock_request.side_effect = [self._response(500)]
+
+        with self.assertRaises(requests.exceptions.RequestException):
+            service._paginated_request(
+                'orders.json?limit=250', raise_on_error=True
+            )
+
+    # --- instance-level rest_retries default ---------------------------
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_instance_rest_retries_is_used_when_call_passes_none(
+        self, mock_request, mock_sleep
+    ):
+        """A service built with rest_retries=3 (the nightly sweep's
+        constructor arg) must retry a 429 even though the call site itself
+        passes no retries argument."""
+        from users.services import ShopifyService
+        service = ShopifyService(rest_retries=3)
+        mock_request.side_effect = [
+            self._response(429),
+            self._response(200, {'customers': []}),
+        ]
+
+        result = service._request('GET', 'customers/search.json')
+
+        self.assertEqual(result, {'customers': []})
+        self.assertEqual(mock_request.call_count, 2)
+        mock_sleep.assert_called_once()
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_default_constructed_service_still_does_not_retry(
+        self, mock_request, mock_sleep
+    ):
+        """Guards the decision that ShopifyService() (no rest_retries arg)
+        keeps retries off — RegisterView/sync_all_users/resync_user all
+        construct it this way and must see no behaviour change."""
+        service = self._service()
+        mock_request.side_effect = [self._response(429)]
+
+        result = service._request('GET', 'customers/search.json')
+
+        self.assertIsNone(result)
+        self.assertEqual(mock_request.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    @patch('users.services.shopify.time.sleep')
+    @patch('users.services.shopify.requests.request')
+    def test_explicit_retries_argument_wins_over_instance_default(
+        self, mock_request, mock_sleep
+    ):
+        """An explicit retries=0 at the call site must override a service
+        built with rest_retries=3 - the explicit argument always wins."""
+        from users.services import ShopifyService
+        service = ShopifyService(rest_retries=3)
+        mock_request.side_effect = [self._response(429)]
+
+        result = service._request('GET', 'customers/search.json', retries=0)
+
+        self.assertIsNone(result)
+        self.assertEqual(mock_request.call_count, 1)
+        mock_sleep.assert_not_called()
+
+
 class UnlinkedFromShopifyTests(APITestCase):
     """
     NULL and '' must both count as unlinked - sync_all_users used to filter
@@ -909,6 +1148,19 @@ class RelinkUnlinkedUsersTaskTests(APITestCase):
         self.assertEqual(stats['errors'], 1)
         # Staggered: slept between attempts, not before the first one.
         self.assertEqual(mock_sleep.call_count, 2)
+
+    def test_service_is_built_with_the_sweeps_retry_budget(self):
+        """The sweep must opt into throttle retries via rest_retries - the
+        whole point of adding it was to stop a 429 here degrading into
+        api_error, unlike the synchronous paths that stay at the default."""
+        from users.tasks import RELINK_REST_RETRIES, relink_unlinked_users
+
+        with patch('users.services.ShopifyService') as mock_service_cls, \
+             patch('users.tasks.time.sleep'):
+            mock_service_cls.return_value.link_customer_to_user.return_value = False
+            relink_unlinked_users()
+
+        mock_service_cls.assert_called_once_with(rest_retries=RELINK_REST_RETRIES)
 
 
 class AdminActionTests(APITestCase):

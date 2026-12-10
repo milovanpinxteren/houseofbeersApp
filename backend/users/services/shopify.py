@@ -34,7 +34,7 @@ COMBINES_WITH_ALL = {
 class ShopifyService:
     """Service for interacting with Shopify Admin API."""
 
-    def __init__(self):
+    def __init__(self, rest_retries: int = 0):
         store_url = settings.SHOPIFY_STORE_URL.rstrip('/')
         # Ensure URL has https:// prefix
         if not store_url.startswith('http://') and not store_url.startswith('https://'):
@@ -42,6 +42,14 @@ class ShopifyService:
         self.store_url = store_url
         self.access_token = settings.SHOPIFY_ACCESS_TOKEN
         self.api_version = '2024-01'
+        # Instance-level 429 retry budget for _request/_paginated_request,
+        # used whenever a call site doesn't pass its own `retries` (see
+        # those methods' docstrings). Defaults to 0 — off — so every
+        # existing ShopifyService() construction keeps today's behaviour;
+        # a caller that actually wants retries (e.g. the nightly relink
+        # sweep in users/tasks.py) opts in at construction time instead of
+        # changing this default for everyone.
+        self.rest_retries = rest_retries
         # Side-channel flag set by get_app_only_products() — see its
         # docstring. Defaults False so callers that never call it (or call
         # it before get_app_only_products ever runs) see a safe value.
@@ -64,20 +72,93 @@ class ShopifyService:
     def base_url(self) -> str:
         return f"{self.store_url}/admin/api/{self.api_version}"
 
-    def _request(self, method: str, endpoint: str, **kwargs) -> Optional[dict]:
-        """Make a request to Shopify API."""
+    @staticmethod
+    def _throttle_sleep_seconds(response, attempt: int) -> float:
+        """
+        Seconds to sleep before retrying a 429. Shopify's REST API sends a
+        `Retry-After` response header on throttling responses (its GraphQL
+        endpoint never does — that's why _graphql_request has no equivalent
+        of this), so it's honoured here when present and parseable as a
+        number. Otherwise falls back to the same growing 1.5 * attempt
+        backoff _graphql_request uses for its own retries, so the two
+        helpers degrade the same way when Shopify gives no guidance.
+        """
+        retry_after = response.headers.get('Retry-After')
+        if retry_after:
+            try:
+                return float(retry_after)
+            except (TypeError, ValueError):
+                pass
+        return 1.5 * attempt
+
+    def _send_with_retry(self, method: str, url: str, retries: int, **kwargs):
+        """
+        Send one HTTP request, retrying on HTTP 429 up to `retries` times —
+        the shared throttle loop behind both _request and _paginated_request.
+
+        Honours Shopify's Retry-After header when present, else sleeps a
+        growing 1.5 * attempt (see _throttle_sleep_seconds). retries=0 skips
+        all of this: the first 429 goes straight to raise_for_status(),
+        which is exactly today's (pre-retry) behaviour.
+
+        Raises requests.exceptions.RequestException exactly like a bare
+        response.raise_for_status() would — including once the retry budget
+        on a 429 is exhausted — so callers' existing except blocks need no
+        changes; only the extra attempts before that failure are new.
+        """
+        attempt = 0
+        while True:
+            response = requests.request(method, url, timeout=30, **kwargs)
+            logger.info(f"Shopify API response: {response.status_code}")
+            if response.status_code == 429:
+                if attempt < retries:
+                    attempt += 1
+                    sleep_for = self._throttle_sleep_seconds(response, attempt)
+                    logger.warning(
+                        f"Shopify API throttled (429), retry {attempt}/"
+                        f"{retries} after {sleep_for}s: {method} {url}"
+                    )
+                    time.sleep(sleep_for)
+                    continue
+                if retries:
+                    logger.warning(
+                        f"Shopify API throttle retry budget ({retries}) "
+                        f"exhausted, giving up: {method} {url}"
+                    )
+            response.raise_for_status()
+            return response
+
+    def _request(self, method: str, endpoint: str, retries: int = None,
+                 **kwargs) -> Optional[dict]:
+        """
+        Make a request to Shopify API.
+
+        retries > 0 enables throttle handling, mirroring _graphql_request's
+        retries parameter: an HTTP 429 is retried (via _send_with_retry)
+        instead of immediately becoming a failure. Passing retries
+        explicitly always wins; leaving it at the default (None) falls
+        back to self.rest_retries, the per-instance budget set at
+        ShopifyService construction (also 0/off by default — see
+        __init__). Either way, retries=0 is today's unchanged behaviour
+        where a 429 is just another RequestException: logged and turned
+        into None.
+
+        Once the retry budget is exhausted (or it's 0 and the first
+        attempt is already throttled) the call still returns None exactly
+        as before — callers already treat None as "no answer", and
+        link_customer_to_user maps it to 'api_error' — but
+        _send_with_retry's warning log distinguishes "Shopify throttled us
+        and we gave up" from a generic Shopify outage, so a throttled sweep
+        is visible in the logs for what it is.
+        """
+        if retries is None:
+            retries = self.rest_retries
         url = f"{self.base_url}/{endpoint}"
         logger.info(f"Shopify API request: {method} {url}")
         try:
-            response = requests.request(
-                method,
-                url,
-                headers=self.headers,
-                timeout=30,
-                **kwargs
+            response = self._send_with_retry(
+                method, url, retries, headers=self.headers, **kwargs
             )
-            logger.info(f"Shopify API response: {response.status_code}")
-            response.raise_for_status()
             data = response.json()
             logger.debug(f"Shopify API data: {data}")
             return data
@@ -198,7 +279,8 @@ class ShopifyService:
         return []
 
     def _paginated_request(self, endpoint: str, data_key: str = 'orders',
-                           raise_on_error: bool = False) -> list:
+                           raise_on_error: bool = False,
+                           retries: int = None) -> list:
         """
         Fetch all pages from a paginated Shopify REST endpoint.
         Follows Link header with rel="next" for cursor-based pagination.
@@ -206,15 +288,34 @@ class ShopifyService:
         raise_on_error=False (the sync paths' historical behavior) returns
         whatever was fetched before a failure; raise_on_error=True re-raises,
         for callers that must distinguish "no results" from "Shopify down"
-        (campaign backfill, tag/collection snapshots).
+        (campaign backfill, tag/collection snapshots). That contract is
+        unchanged by the throttle handling below — it only decides what
+        happens once the retry budget is also exhausted.
+
+        retries > 0 enables the same 429 handling _request has, via the
+        shared _send_with_retry (Retry-After header if present, else a
+        growing 1.5 * attempt sleep), applied fresh to EACH page — a page
+        that gets throttled is retried in place rather than treated as a
+        terminal failure. This matters more here than in _request:
+        without it, a 429 on page 3 of 5 would hit the except block below
+        and, with raise_on_error=False, silently return just the first two
+        pages — a caller reads that as "that's all the orders", which is
+        the dangerous failure mode a throttled sweep must not produce.
+        Passing retries explicitly always wins; the default (None) falls
+        back to self.rest_retries (0/off unless the instance opted in at
+        construction — see __init__), so an unmodified ShopifyService()
+        sees no difference from before.
         """
+        if retries is None:
+            retries = self.rest_retries
         all_results = []
         url = f"{self.base_url}/{endpoint}"
 
         while url:
             try:
-                response = requests.get(url, headers=self.headers, timeout=30)
-                response.raise_for_status()
+                response = self._send_with_retry(
+                    'GET', url, retries, headers=self.headers
+                )
                 data = response.json()
 
                 results = data.get(data_key, [])
