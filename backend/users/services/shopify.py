@@ -8,6 +8,8 @@ from typing import Optional
 from django.conf import settings
 from django.utils import timezone
 
+from users.phone import normalize_phone
+
 logger = logging.getLogger(__name__)
 
 # Shopify defaults every combinesWith field to false, which means "this code
@@ -48,6 +50,8 @@ class ShopifyService:
         # docstring. Mirrors presale_fetch_failed: defaults False so callers
         # that never call it see a safe value.
         self.email_lookup_failed = False
+        # Same idea, set by find_customer_by_phone() — see its docstring.
+        self.phone_lookup_failed = False
 
     @property
     def headers(self) -> dict:
@@ -121,6 +125,59 @@ class ShopifyService:
                 return customer
 
         logger.info(f"No exact-match Shopify customer found for email: {email}")
+        return None
+
+    def find_customer_by_phone(self, phone_e164: str) -> Optional[dict]:
+        """
+        Find a Shopify customer by phone, searching every normalised search
+        variant (see users.phone.normalize_phone) — mirrors
+        houseofbeers_whatsapp's ShopifyCustomerService.find_customer_by_phone,
+        which searches ALL variants because Shopify stores phone numbers
+        inconsistently depending on how they were entered.
+
+        Shopify's `phone:` search is a token/fuzzy search, exactly like
+        `email:` on find_customer_by_email — it can return a customer whose
+        phone merely resembles the query. Every candidate, across every
+        variant, is verified against an exact normalised-E.164 comparison;
+        the first hit is never trusted on faith. Returns None when nothing
+        matches exactly.
+
+        Sets self.phone_lookup_failed (bool) as a side effect, mirroring
+        email_lookup_failed: True when at least one variant's Shopify
+        request itself failed (so link_customer_to_user can record
+        'api_error' instead of 'not_found'), False when every variant that
+        was searched got an answer, even with zero or no-exact-match
+        results. Returns None immediately (no requests, flag left False)
+        when phone_e164 is empty — there is nothing to search for.
+        """
+        self.phone_lookup_failed = False
+        if not phone_e164:
+            return None
+
+        variants = normalize_phone(phone_e164).get('search_variants') or [phone_e164]
+
+        for variant in variants:
+            encoded = quote(variant, safe='')
+            data = self._request(
+                'GET', f'customers/search.json?query=phone:{encoded}'
+            )
+            if data is None:
+                # Keep searching the remaining variants - a single failed
+                # variant request shouldn't abandon the others - but the
+                # overall outcome is no longer trustworthy as "not found".
+                self.phone_lookup_failed = True
+                continue
+
+            for customer in data.get('customers') or []:
+                candidate = normalize_phone(customer.get('phone') or '').get('e164')
+                if candidate and candidate == phone_e164:
+                    logger.info(
+                        f"Found Shopify customer by phone: ID={customer.get('id')}, "
+                        f"phone={customer.get('phone')}"
+                    )
+                    return customer
+
+        logger.info(f"No exact-match Shopify customer found for phone: {phone_e164}")
         return None
 
     def get_customer(self, customer_id: str) -> Optional[dict]:
@@ -301,16 +358,75 @@ class ShopifyService:
             f'customers/{customer_id}/orders.json?limit=250&status=any&created_at_min={since_iso}'
         )
 
+    def _complete_link(self, user, customer_id: str, now) -> bool:
+        """
+        Shared bookkeeping for a successful link, shared by the email and
+        phone match paths in link_customer_to_user: stamp the row, clear the
+        last error, and claim anything that was parked waiting for this
+        user's Shopify identity.
+        """
+        user.shopify_customer_id = customer_id
+        user.shopify_linked_at = now
+        user.shopify_link_attempted_at = now
+        user.shopify_link_last_error = ''
+        user.save(update_fields=[
+            'shopify_customer_id', 'shopify_linked_at',
+            'shopify_link_attempted_at', 'shopify_link_last_error',
+        ])
+        logger.info(f"Linked user {user.email} to Shopify customer {customer_id}")
+
+        # Points granted before this person joined (WhatsApp actions etc.)
+        # are parked as pending service grants keyed on the Shopify
+        # customer id — the link is the moment they become claimable.
+        try:
+            from loyalty.services.grants import claim_pending_grants
+            claim_pending_grants(user)
+        except Exception as e:
+            logger.error(f"Pending grant claim failed for {user.email}: {e}")
+
+        # Missed-items snapshots are parked the same way, keyed on the
+        # Shopify customer id — the link makes them attachable too.
+        try:
+            from fulfillment.services.missed import claim_pending_missed
+            claim_pending_missed(user)
+        except Exception as e:
+            logger.error(
+                f"Pending missed-items claim failed for {user.email}: {e}"
+            )
+        return True
+
     def link_customer_to_user(self, user, email: str = None) -> bool:
         """
-        Find and link a Shopify customer to a local user.
-        Returns True if successfully linked.
+        Find and link a Shopify customer to a local user, by email first and
+        by phone second. Returns True if successfully linked.
+
+        Email: find_customer_by_email(search_email). If that finds nothing
+        AND the user has a non-empty phone_e164, find_customer_by_phone is
+        tried as a fallback join key — for shop-floor/POPUP members whose
+        Shopify customer record has a phone but no usable email, which email
+        alone can never reach.
+
+        On any match (either key), in order:
+          1. Duplicate guard: if another user already holds that Shopify
+             customer id, refuse to link ('duplicate:<other_user_id>') —
+             this check wins even over a phone match whose email also
+             happens to agree with this user's.
+          2. Phone-match email conflict: a phone match is only auto-linked
+             when there's no email collision — the matched customer has no
+             email, or one equal (case-insensitively) to this user's. A
+             *different* non-empty email does not link
+             ('phone_conflict:<customer_id>') and is left for manual review
+             instead of silently merging two different people.
+          3. Otherwise, link (see _complete_link).
 
         Records the attempt on the user row regardless of outcome
         (shopify_link_attempted_at) along with why it failed
-        (shopify_link_last_error): 'not_found', 'api_error', or
-        'duplicate:<other_user_id>' when another user already holds that
-        Shopify customer id. On success shopify_link_last_error is cleared.
+        (shopify_link_last_error): 'not_found', 'api_error',
+        'duplicate:<other_user_id>', or 'phone_conflict:<customer_id>'. On
+        success shopify_link_last_error is cleared. 'api_error' is reported
+        when either lookup's own Shopify request failed (email_lookup_failed
+        or phone_lookup_failed), so a transient Shopify outage is never
+        confused with a genuine "no such customer".
 
         Two production customer ids are each already shared by two users
         (pre-existing data, not caused by this method) — until that is
@@ -323,6 +439,11 @@ class ShopifyService:
         search_email = email or user.email
         now = timezone.now()
         customer = self.find_customer_by_email(search_email)
+        matched_by_phone = False
+
+        if not customer and user.phone_e164:
+            customer = self.find_customer_by_phone(user.phone_e164)
+            matched_by_phone = customer is not None
 
         if customer:
             customer_id = str(customer['id'])
@@ -342,39 +463,28 @@ class ShopifyService:
                 ])
                 return False
 
-            user.shopify_customer_id = customer_id
-            user.shopify_linked_at = now
-            user.shopify_link_attempted_at = now
-            user.shopify_link_last_error = ''
-            user.save(update_fields=[
-                'shopify_customer_id', 'shopify_linked_at',
-                'shopify_link_attempted_at', 'shopify_link_last_error',
-            ])
-            logger.info(f"Linked user {user.email} to Shopify customer {customer_id}")
+            if matched_by_phone:
+                matched_email = (customer.get('email') or '').strip()
+                if matched_email and matched_email.casefold() != user.email.casefold():
+                    logger.warning(
+                        f"Phone match for user {user.id} ({user.email}) found "
+                        f"Shopify customer {customer_id} with a different "
+                        f"email ({matched_email}); not auto-linking"
+                    )
+                    user.shopify_link_attempted_at = now
+                    user.shopify_link_last_error = f'phone_conflict:{customer_id}'
+                    user.save(update_fields=[
+                        'shopify_link_attempted_at', 'shopify_link_last_error',
+                    ])
+                    return False
 
-            # Points granted before this person joined (WhatsApp actions etc.)
-            # are parked as pending service grants keyed on the Shopify
-            # customer id — the link is the moment they become claimable.
-            try:
-                from loyalty.services.grants import claim_pending_grants
-                claim_pending_grants(user)
-            except Exception as e:
-                logger.error(f"Pending grant claim failed for {user.email}: {e}")
-
-            # Missed-items snapshots are parked the same way, keyed on the
-            # Shopify customer id — the link makes them attachable too.
-            try:
-                from fulfillment.services.missed import claim_pending_missed
-                claim_pending_missed(user)
-            except Exception as e:
-                logger.error(
-                    f"Pending missed-items claim failed for {user.email}: {e}"
-                )
-            return True
+            return self._complete_link(user, customer_id, now)
 
         user.shopify_link_attempted_at = now
         user.shopify_link_last_error = (
-            'api_error' if self.email_lookup_failed else 'not_found'
+            'api_error'
+            if (self.email_lookup_failed or self.phone_lookup_failed)
+            else 'not_found'
         )
         user.save(update_fields=[
             'shopify_link_attempted_at', 'shopify_link_last_error',

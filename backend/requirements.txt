@@ -5,6 +5,12 @@ python-decouple>=3.8,<4.0
 requests>=2.31,<3.0
 django-cors-headers>=4.3,<5.0
 
+# Phone number parsing for the Shopify link's second join key (email is
+# unreachable for POPUP/WhatsApp members with no usable email on their
+# Shopify customer). Exact pin, matching houseofbeers_whatsapp's own
+# phonenumbers pin.
+phonenumbers==9.0.22
+
 # Celery — EXACT pins on purpose. Read this before loosening anything.
 #
 # These three travel together and this repo has no lockfile, so a range pin

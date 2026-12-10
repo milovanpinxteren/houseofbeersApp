@@ -50,6 +50,30 @@ class User(AbstractUser):
     """Custom user model with Shopify integration."""
 
     email = models.EmailField(unique=True)
+
+    # Second join key to Shopify, besides email. Added because 153 of 743
+    # users were stuck on shopify_link_last_error='not_found': many are
+    # shop-floor/POPUP members who ordered via WhatsApp, whose Shopify
+    # customer record carries a phone number but no usable email. Optional
+    # at signup; an unparseable value never blocks account creation (see
+    # RegisterSerializer.create and users/phone.py).
+    phone = models.CharField(
+        max_length=50,
+        blank=True,
+        default='',
+        help_text="Phone number exactly as the member typed it at signup."
+    )
+    # Normalised E.164 form of `phone` ('' when unparseable). Indexed
+    # because ShopifyService.link_customer_to_user filters/searches on it.
+    phone_e164 = models.CharField(
+        max_length=32,
+        blank=True,
+        default='',
+        db_index=True,
+        help_text="Normalised E.164 phone number, used as the second "
+                  "Shopify join key when the email lookup finds nothing."
+    )
+
     shopify_customer_id = models.CharField(max_length=255, blank=True, null=True)
     shopify_linked_at = models.DateTimeField(blank=True, null=True)
     shopify_link_attempted_at = models.DateTimeField(

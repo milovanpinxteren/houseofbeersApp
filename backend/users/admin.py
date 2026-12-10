@@ -46,14 +46,14 @@ class ShopifyLinkFilter(admin.SimpleListFilter):
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    list_display = ['email', 'first_name', 'last_name', 'shopify_customer_id',
+    list_display = ['email', 'first_name', 'last_name', 'phone', 'shopify_customer_id',
                     'birthdate', 'signup_code', 'last_active_at', 'is_active',
                     'shopify_link_last_error']
     list_filter = BaseUserAdmin.list_filter + (
         'last_active_at', 'signup_code', ShopifyLinkFilter,
     )
-    search_fields = ['email', 'first_name', 'last_name', 'shopify_customer_id',
-                     'signup_code_raw']
+    search_fields = ['email', 'first_name', 'last_name', 'phone',
+                     'shopify_customer_id', 'signup_code_raw']
     ordering = ['-date_joined']
     readonly_fields = ['birthdate_set_at', 'last_active_at', 'signup_code_raw',
                        'welcome_bonus_awarded_at', 'shopify_link_attempted_at',

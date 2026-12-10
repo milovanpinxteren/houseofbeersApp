@@ -1042,6 +1042,317 @@ class AdminActionTests(APITestCase):
         self.assertIn('1 gekoppeld, 1 niet gevonden, 1 fouten.', self.messages)
 
 
+class NormalizePhoneTests(APITestCase):
+    """users/phone.py — the second Shopify join key's normalization."""
+
+    def test_plus32_number_normalizes_correctly(self):
+        """Belgian numbers must parse correctly even with NL as the default
+        region fallback — the explicit country code wins."""
+        from users.phone import normalize_phone
+
+        result = normalize_phone('+32470123456')
+
+        self.assertEqual(result['e164'], '+32470123456')
+        self.assertTrue(result['is_valid'])
+        self.assertIn('+32470123456', result['search_variants'])
+
+    def test_unparseable_number_returns_empty_without_raising(self):
+        from users.phone import normalize_phone
+
+        result = normalize_phone('not-a-phone-number')
+
+        self.assertEqual(result['e164'], '')
+        self.assertFalse(result['is_valid'])
+        self.assertEqual(result['search_variants'], [])
+
+    def test_empty_input_returns_empty_without_raising(self):
+        from users.phone import normalize_phone
+
+        self.assertEqual(normalize_phone('')['e164'], '')
+        self.assertEqual(normalize_phone(None)['e164'], '')
+
+
+class PhoneRegistrationTests(APITestCase):
+    """POST /api/auth/register/ with an optional phone field."""
+
+    def setUp(self):
+        self.url = reverse('register')
+        patcher = patch('users.views.ShopifyService')
+        self.mock_shopify = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.mock_shopify.return_value.link_customer_to_user.return_value = False
+
+    def _payload(self, **overrides):
+        payload = {
+            'email': 'phoneuser@example.com',
+            'password': 'SuperSecret123!',
+            'password_confirm': 'SuperSecret123!',
+            'first_name': 'Phone',
+            'last_name': 'User',
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_registration_without_phone_still_works(self):
+        """Optional: existing/other clients that never send one keep working."""
+        response = self.client.post(self.url, self._payload(), format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        user = User.objects.get(email='phoneuser@example.com')
+        self.assertEqual(user.phone, '')
+        self.assertEqual(user.phone_e164, '')
+
+    def test_valid_phone_is_stored_and_normalized(self):
+        response = self.client.post(
+            self.url, self._payload(phone='+31612345678'), format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        user = User.objects.get(email='phoneuser@example.com')
+        self.assertEqual(user.phone, '+31612345678')
+        self.assertEqual(user.phone_e164, '+31612345678')
+
+    def test_unparseable_phone_at_registration_never_blocks_the_account(self):
+        """The whole point: a bad phone must store the raw value and leave
+        phone_e164 empty, never fail registration."""
+        response = self.client.post(
+            self.url, self._payload(phone='not-a-phone-number'), format='json'
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        user = User.objects.get(email='phoneuser@example.com')
+        self.assertEqual(user.phone, 'not-a-phone-number')
+        self.assertEqual(user.phone_e164, '')
+
+
+class UserSerializerPhoneTests(APITestCase):
+    """phone exposure on /api/users/me/ — display only (see serializer note)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='phoneme@example.com', email='phoneme@example.com',
+            password='SuperSecret123!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse('user_me')
+
+    def test_me_exposes_phone(self):
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['phone'], '+31612345678')
+
+    def test_me_patch_cannot_change_phone(self):
+        """No endpoint re-normalizes phone_e164 on edit yet, so it is
+        read-only on this serializer, like birthdate."""
+        response = self.client.patch(self.url, {'phone': '+31600000000'}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.phone, '+31612345678')
+
+
+class FindCustomerByPhoneTests(APITestCase):
+    """
+    find_customer_by_phone must search every normalised variant and never
+    trust the first hit blindly - Shopify's `phone:` search is fuzzy/token,
+    exactly like `email:` on find_customer_by_email.
+    """
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def test_exact_match_is_accepted(self):
+        service = self._service()
+        with patch.object(service, '_request', return_value={
+            'customers': [{'id': 123, 'email': '', 'phone': '+31612345678'}]
+        }):
+            customer = service.find_customer_by_phone('+31612345678')
+
+        self.assertEqual(customer['id'], 123)
+        self.assertFalse(service.phone_lookup_failed)
+
+    def test_fuzzy_hit_with_no_exact_match_is_rejected(self):
+        service = self._service()
+        with patch.object(service, '_request', return_value={
+            'customers': [{'id': 999, 'email': '', 'phone': '+31699999999'}]
+        }):
+            customer = service.find_customer_by_phone('+31612345678')
+
+        self.assertIsNone(customer)
+        self.assertFalse(service.phone_lookup_failed)
+
+    def test_empty_phone_returns_none_without_a_request(self):
+        service = self._service()
+        with patch.object(service, '_request') as mock_request:
+            customer = service.find_customer_by_phone('')
+
+        self.assertIsNone(customer)
+        mock_request.assert_not_called()
+
+    def test_shopify_failure_sets_phone_lookup_failed(self):
+        service = self._service()
+        with patch.object(service, '_request', return_value=None):
+            customer = service.find_customer_by_phone('+31612345678')
+
+        self.assertIsNone(customer)
+        self.assertTrue(service.phone_lookup_failed)
+
+    def test_no_customers_in_response_is_not_an_api_failure(self):
+        service = self._service()
+        with patch.object(service, '_request', return_value={'customers': []}):
+            customer = service.find_customer_by_phone('+31612345678')
+
+        self.assertIsNone(customer)
+        self.assertFalse(service.phone_lookup_failed)
+
+
+class LinkCustomerByPhoneTests(APITestCase):
+    """
+    The phone fallback join key: tried only when email finds nothing, and
+    only auto-linked when there's no email collision on the matched
+    customer. Covers the three documented outcomes.
+    """
+
+    def _service(self):
+        from users.services import ShopifyService
+        return ShopifyService()
+
+    def test_phone_match_on_customer_with_no_email_links(self):
+        user = User.objects.create_user(
+            username='nophoneemail', email='nophoneemail@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(
+                 service, 'find_customer_by_phone',
+                 return_value={'id': 501, 'email': ''},
+             ):
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_customer_id, '501')
+        self.assertEqual(user.shopify_link_last_error, '')
+        self.assertIsNotNone(user.shopify_linked_at)
+
+    def test_phone_match_on_customer_with_matching_email_links(self):
+        """Same email, different casing — must still be treated as no conflict."""
+        user = User.objects.create_user(
+            username='samephoneemail', email='Same@Example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(
+                 service, 'find_customer_by_phone',
+                 return_value={'id': 502, 'email': 'same@example.com'},
+             ):
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_customer_id, '502')
+
+    def test_phone_match_with_different_email_does_not_link(self):
+        user = User.objects.create_user(
+            username='conflictphone', email='conflictphone@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(
+                 service, 'find_customer_by_phone',
+                 return_value={'id': 503, 'email': 'someoneelse@example.com'},
+             ):
+            linked = service.link_customer_to_user(user)
+
+        self.assertFalse(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, 'phone_conflict:503')
+        self.assertFalse(user.shopify_customer_id)
+
+    def test_duplicate_guard_wins_over_a_phone_match(self):
+        """Another user already holding that customer id must block the
+        phone path exactly as it blocks the email path, even when the
+        matched customer's email would otherwise have been a conflict."""
+        holder = User.objects.create_user(
+            username='phoneholder', email='phoneholder@example.com',
+            password='pw12345!', shopify_customer_id='504',
+        )
+        challenger = User.objects.create_user(
+            username='phonechallenger', email='phonechallenger@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(
+                 service, 'find_customer_by_phone',
+                 return_value={'id': 504, 'email': 'unrelated@example.com'},
+             ):
+            linked = service.link_customer_to_user(challenger)
+
+        self.assertFalse(linked)
+        challenger.refresh_from_db()
+        self.assertEqual(
+            challenger.shopify_link_last_error, f'duplicate:{holder.id}'
+        )
+        self.assertFalse(challenger.shopify_customer_id)
+        holder.refresh_from_db()
+        self.assertEqual(holder.shopify_customer_id, '504')
+
+    def test_phone_is_not_tried_when_email_already_matched(self):
+        user = User.objects.create_user(
+            username='emailwins', email='emailwins@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+        with patch.object(
+                 service, 'find_customer_by_email',
+                 return_value={'id': 505, 'email': 'emailwins@example.com'},
+             ), \
+             patch.object(service, 'find_customer_by_phone') as mock_phone:
+            linked = service.link_customer_to_user(user)
+
+        self.assertTrue(linked)
+        mock_phone.assert_not_called()
+
+    def test_phone_is_not_tried_without_a_phone_e164(self):
+        """No phone on file: must stay a plain not_found, no phone search."""
+        user = User.objects.create_user(
+            username='nophoneatall', email='nophoneatall@example.com',
+            password='pw12345!',
+        )
+        service = self._service()
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(service, 'find_customer_by_phone') as mock_phone:
+            linked = service.link_customer_to_user(user)
+
+        self.assertFalse(linked)
+        mock_phone.assert_not_called()
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, 'not_found')
+
+    def test_api_error_from_phone_lookup_is_reported_as_api_error(self):
+        user = User.objects.create_user(
+            username='phoneapierror', email='phoneapierror@example.com',
+            password='pw12345!', phone='+31612345678', phone_e164='+31612345678',
+        )
+        service = self._service()
+
+        def fake_phone_lookup(phone_e164):
+            service.phone_lookup_failed = True
+            return None
+
+        with patch.object(service, 'find_customer_by_email', return_value=None), \
+             patch.object(service, 'find_customer_by_phone', side_effect=fake_phone_lookup):
+            linked = service.link_customer_to_user(user)
+
+        self.assertFalse(linked)
+        user.refresh_from_db()
+        self.assertEqual(user.shopify_link_last_error, 'api_error')
+
+
 class ShopifyLinkFilterTests(APITestCase):
     """The admin queue filter's three buckets."""
 
@@ -1085,6 +1396,20 @@ class ShopifyLinkFilterTests(APITestCase):
         self.assertIn(self.has_error.id, ids)
         self.assertNotIn(self.never_tried.id, ids)
         self.assertNotIn(self.linked.id, ids)
+
+    def test_phone_conflict_lands_in_the_error_bucket(self):
+        """phone_conflict:<id> is a non-empty shopify_link_last_error on an
+        otherwise-unlinked row, so it must fall under 'Fout' like
+        not_found/api_error/duplicate do."""
+        phone_conflict_user = User.objects.create_user(
+            username='filterphoneconflict', email='filterphoneconflict@example.com',
+            password='pw12345!',
+        )
+        phone_conflict_user.shopify_link_last_error = 'phone_conflict:999'
+        phone_conflict_user.save(update_fields=['shopify_link_last_error'])
+
+        ids = self._filtered('error')
+        self.assertIn(phone_conflict_user.id, ids)
 
 
 class SignupCodeTests(APITestCase):
