@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { getCurrentLanguage } from '../../i18n';
 import { colors, spacing, borderRadius, fonts } from '../../theme/colors';
@@ -20,6 +20,8 @@ interface MessageBubbleProps {
   showAvatar?: boolean;
   isSystem?: boolean;
   beerTitle?: string;
+  /** Thumbnail shown left of the beer title inside the beer-mention block. */
+  beerImageUrl?: string;
   /** Own messages: true = sending (clock), false = sent (checkmark). */
   pending?: boolean;
   /** Render the pending/sent glyph (own messages in optimistic-send chats). */
@@ -44,7 +46,7 @@ interface MessageBubbleProps {
  */
 export function MessageBubble({
   isOwn, text, createdAt, authorName, avatarName, avatarUserId, showAvatar,
-  isSystem, beerTitle, pending, showStatus, grouped = 'single', showTime = true,
+  isSystem, beerTitle, beerImageUrl, pending, showStatus, grouped = 'single', showTime = true,
   reactions, mine, onToggleReaction, onPress, onLongPress,
 }: MessageBubbleProps) {
   if (isSystem) {
@@ -92,8 +94,12 @@ export function MessageBubble({
       {authorName ? <Text style={styles.senderName}>{authorName}</Text> : null}
       {beerTitle ? (
         <View style={styles.beerInMsg}>
-          <Ionicons name="beer" size={14} color={colors.primary} />
-          <Text style={styles.beerInMsgText}>{beerTitle}</Text>
+          {beerImageUrl ? (
+            <Image source={{ uri: beerImageUrl }} style={styles.beerThumb} resizeMode="cover" />
+          ) : (
+            <Ionicons name="beer" size={14} color={colors.primary} />
+          )}
+          <Text style={styles.beerInMsgText} numberOfLines={2}>{beerTitle}</Text>
         </View>
       ) : null}
       <Text
@@ -201,13 +207,15 @@ const styles = StyleSheet.create({
   beerInMsg: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     marginBottom: 4,
     backgroundColor: 'rgba(0,0,0,0.18)',
     borderRadius: borderRadius.sm,
     paddingHorizontal: 6,
     paddingVertical: 2,
+    overflow: 'hidden',
   },
+  beerThumb: { width: 40, height: 40, borderRadius: borderRadius.sm },
   beerInMsgText: { fontSize: 12, color: colors.primary, fontWeight: '600', flex: 1 },
   systemWrap: {
     flexDirection: 'row',

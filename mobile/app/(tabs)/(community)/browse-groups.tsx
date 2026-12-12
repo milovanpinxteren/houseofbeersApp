@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, FlatList, RefreshControl } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Image, RefreshControl } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useLanguage } from '../../../src/context/LanguageContext';
 import { t } from '../../../src/i18n';
-import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
+import { colors, spacing, borderRadius, fonts, type } from '../../../src/theme/colors';
 import { Card, Button, ContentColumn, EmptyState, SearchBar, SkeletonCard, useToast } from '../../../src/components/ui';
 import { getAvailableGroups, joinGroup, Group } from '../../../src/api/community';
 import { normalize, tokenize, fuzzyScore } from '../../../src/utils/fuzzySearch';
@@ -90,9 +90,13 @@ export default function BrowseGroupsScreen() {
             onPress={item.is_member ? () => openChat(item) : undefined}
           >
             <View style={styles.cardRow}>
-              <View style={styles.avatar}>
-                <Ionicons name="people" size={22} color={colors.primary} />
-              </View>
+              {item.image_url ? (
+                <Image source={{ uri: item.image_url }} style={styles.groupImage} resizeMode="cover" />
+              ) : (
+                <View style={styles.avatar}>
+                  <Ionicons name="people" size={22} color={colors.primary} />
+                </View>
+              )}
               <View style={styles.groupInfo}>
                 <Text style={styles.groupName} numberOfLines={1}>{item.name}</Text>
                 <Text style={styles.groupMeta}>
@@ -166,16 +170,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  groupInfo: { flex: 1 },
-  groupName: {
-    fontFamily: fonts.heading,
-    fontSize: 17,
-    letterSpacing: 0.4,
-    color: colors.text,
+  groupImage: {
+    width: 48,
+    height: 48,
+    borderRadius: borderRadius.md,
+    backgroundColor: colors.surfaceLow,
   },
-  groupMeta: { color: colors.textMuted, fontSize: 12, marginTop: 2 },
+  groupInfo: { flex: 1 },
+  groupName: { ...type.heading },
+  groupMeta: { ...type.caption, marginTop: 2 },
   groupDesc: {
-    fontFamily: fonts.serif,
+    ...type.serifBody,
     fontSize: 15,
     lineHeight: 21,
     color: colors.textMuted,

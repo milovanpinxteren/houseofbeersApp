@@ -162,9 +162,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   groupDesc: {
-    fontFamily: fonts.serif,
-    fontSize: 16,
-    lineHeight: 23,
+    ...type.serifBody,
     color: colors.textMuted,
     textAlign: 'center',
     marginTop: spacing.xs,
@@ -183,7 +181,7 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   memberRowPressed: { backgroundColor: colors.surfaceHigh },
-  memberRowLabel: { flex: 1, fontSize: 15, fontWeight: '500', color: colors.text },
+  memberRowLabel: { ...type.body, flex: 1 },
   dmBtn: {
     width: 40,
     height: 40,

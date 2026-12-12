@@ -1,15 +1,27 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, borderRadius } from '../../theme/colors';
+import { colors, borderRadius, fonts } from '../../theme/colors';
 
 interface BadgeProps {
   value: number | string;
   color?: string;
+  /**
+   * Translucent-background / colored-text chip (status indicators) instead
+   * of the default solid-pill unread-count look. Default false keeps every
+   * existing call site (unread counts, etc.) pixel-identical.
+   */
+  soft?: boolean;
 }
 
-export function Badge({ value, color = colors.primary }: BadgeProps) {
+export function Badge({ value, color = colors.primary, soft = false }: BadgeProps) {
   return (
-    <View style={[styles.badge, { backgroundColor: color }]}>
-      <Text style={styles.text}>{value}</Text>
+    <View
+      style={[
+        styles.badge,
+        soft && styles.softBadge,
+        { backgroundColor: soft ? color + '22' : color },
+      ]}
+    >
+      <Text style={[styles.text, soft && styles.softText, soft && { color }]}>{value}</Text>
     </View>
   );
 }
@@ -23,9 +35,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  softBadge: {
+    minWidth: undefined,
+    height: undefined,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
   text: {
     color: colors.background,
     fontSize: 11,
     fontWeight: '700',
+  },
+  softText: {
+    fontFamily: fonts.heading,
+    fontSize: 10,
+    fontWeight: undefined,
+    letterSpacing: 1,
+    textTransform: 'uppercase',
   },
 });

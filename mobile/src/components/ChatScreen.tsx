@@ -36,6 +36,7 @@ export interface ChatMessage {
   sender_name?: string;
   content: string;
   beer_title?: string;
+  beer_image_url?: string;
   created_at: string;
   reactions?: ReactionMap;
   mine?: string[];
@@ -657,6 +658,7 @@ export default function ChatScreen({
                 avatarUserId={item.avatarUserId}
                 showAvatar={item.showAvatar}
                 beerTitle={msg.beer_title}
+                beerImageUrl={msg.beer_image_url}
                 pending={msg.pending}
                 showStatus={isOwn}
                 grouped={item.grouped}

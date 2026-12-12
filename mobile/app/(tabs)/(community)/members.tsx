@@ -7,7 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useLanguage } from '../../../src/context/LanguageContext';
 import { t } from '../../../src/i18n';
-import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
+import { colors, spacing, borderRadius, fonts, type } from '../../../src/theme/colors';
 import { Card, ContentColumn, EmptyState, SearchBar, SkeletonCard } from '../../../src/components/ui';
 import { Avatar } from '../../../src/components/chat';
 import { getMembers, CommunityProfile } from '../../../src/api/community';
@@ -163,8 +163,8 @@ const styles = StyleSheet.create({
   memberCard: { marginHorizontal: spacing.md, marginTop: spacing.sm },
   memberRow: { flexDirection: 'row', alignItems: 'center' },
   memberInfo: { flex: 1 },
-  memberName: { fontFamily: fonts.heading, fontSize: 16, letterSpacing: 0.4, color: colors.text },
-  memberBio: { color: colors.textMuted, fontSize: 13, lineHeight: 18, marginTop: 3 },
+  memberName: { ...type.heading },
+  memberBio: { ...type.caption, color: colors.textMuted, fontSize: 13, lineHeight: 18, marginTop: 3 },
   memberMeta: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 6, flexWrap: 'wrap' },
   metaBadge: {
     flexDirection: 'row',

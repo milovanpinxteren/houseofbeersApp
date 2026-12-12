@@ -39,6 +39,45 @@ function fuzzyFilter<T>(items: T[], tokens: string[], toHaystack: (item: T) => s
   return scored.map((s) => s.item);
 }
 
+// --- Segmented control ---
+// Shared pill idiom for the top sub-tab bar and the forum sort toggle — both
+// were hand-rolled, near-identical implementations before this pass.
+interface SegmentOption<K extends string> {
+  key: K;
+  label: string;
+  icon?: keyof typeof Ionicons.glyphMap;
+}
+
+function SegmentedControl<K extends string>({ options, value, onChange }: {
+  options: SegmentOption<K>[];
+  value: K;
+  onChange: (key: K) => void;
+}) {
+  return (
+    <View style={styles.segmented}>
+      {options.map((opt) => {
+        const active = opt.key === value;
+        return (
+          <Pressable
+            key={opt.key}
+            style={({ pressed }) => [
+              styles.segment,
+              active && styles.segmentActive,
+              pressed && !active && { opacity: 0.7 },
+            ]}
+            onPress={() => onChange(opt.key)}
+          >
+            {opt.icon && (
+              <Ionicons name={opt.icon} size={13} color={active ? colors.primary : colors.textMuted} />
+            )}
+            <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{opt.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 function LoadingList() {
   return (
     <View style={styles.skeletonWrap}>
@@ -417,12 +456,16 @@ function GroupsTab() {
             onPress={() => router.push(`/(tabs)/(community)/group-chat?groupId=${item.id}&groupName=${encodeURIComponent(item.name)}`)}
           >
             <View style={styles.chatRowInner}>
-              <View style={styles.avatarGroup}>
-                <Ionicons name="people" size={22} color={colors.primary} />
-              </View>
+              {item.image_url ? (
+                <Image source={{ uri: item.image_url }} style={styles.groupImage} resizeMode="cover" />
+              ) : (
+                <View style={styles.avatarGroup}>
+                  <Ionicons name="people" size={22} color={colors.primary} />
+                </View>
+              )}
               <View style={styles.chatInfo}>
                 <Text style={styles.chatName}>{item.name}</Text>
-                {item.description ? <Text style={styles.chatPreview} numberOfLines={1}>{item.description}</Text> : null}
+                {item.description ? <Text style={styles.chatPreview} numberOfLines={2}>{item.description}</Text> : null}
                 <Text style={styles.chatMeta}>{t('community.groupMembersCount', { count: item.member_count })}</Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
@@ -513,9 +556,13 @@ function ChatsTab({ userId }: { userId: number }) {
             <Card style={styles.chatRow} onPress={() => handleTap(item)}>
               <View style={styles.chatRowInner}>
                 {item.type === 'group' ? (
-                  <View style={styles.avatarGroup}>
-                    <Ionicons name="people" size={20} color={colors.primary} />
-                  </View>
+                  item.image_url ? (
+                    <Image source={{ uri: item.image_url }} style={styles.groupImage} resizeMode="cover" />
+                  ) : (
+                    <View style={styles.avatarGroup}>
+                      <Ionicons name="people" size={20} color={colors.primary} />
+                    </View>
+                  )
                 ) : (
                   <Avatar
                     name={item.name}
@@ -685,30 +732,14 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
       />
 
       {/* Sort toggle */}
-      <View style={styles.sortBar}>
-        {(['top', 'new'] as const).map(key => (
-          <Pressable
-            key={key}
-            style={({ pressed }) => [
-              styles.sortBtn,
-              sortBy === key && styles.sortBtnActive,
-              pressed && { opacity: 0.85 },
-            ]}
-            onPress={() => {
-              if (sortBy !== key) { setSortBy(key); setIsLoading(true); }
-            }}
-          >
-            <Ionicons
-              name={key === 'top' ? 'trending-up' : 'time-outline'}
-              size={13}
-              color={sortBy === key ? colors.background : colors.textMuted}
-            />
-            <Text style={[styles.sortBtnText, sortBy === key && styles.sortBtnTextActive]}>
-              {t(`community.sort${key === 'top' ? 'Top' : 'New'}`)}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+      <SegmentedControl
+        options={[
+          { key: 'top' as const, label: t('community.sortTop'), icon: 'trending-up' as const },
+          { key: 'new' as const, label: t('community.sortNew'), icon: 'time-outline' as const },
+        ]}
+        value={sortBy}
+        onChange={(key) => { if (sortBy !== key) { setSortBy(key); setIsLoading(true); } }}
+      />
 
       {isLoading ? <LoadingList /> : (
       <>
@@ -725,7 +756,11 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
               <View style={styles.suggestionInner}>
                 {/* Vote column */}
                 <Pressable
-                  style={({ pressed }) => [styles.voteCol, pressed && { opacity: 0.7 }]}
+                  style={({ pressed }) => [
+                    styles.voteCol,
+                    item.is_voted && styles.voteColActive,
+                    pressed && { opacity: 0.7 },
+                  ]}
                   onPress={() => handleVote(item.id)}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
@@ -749,11 +784,7 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
                         </View>
                       ) : null}
                       {item.status !== 'open' && (
-                        <View style={[styles.statusBadge, { backgroundColor: (STATUS_COLORS[item.status] || colors.textMuted) + '22' }]}>
-                          <Text style={[styles.statusText, { color: STATUS_COLORS[item.status] || colors.textMuted }]}>
-                            {statusLabel(item.status)}
-                          </Text>
-                        </View>
+                        <Badge value={statusLabel(item.status)} color={STATUS_COLORS[item.status] || colors.textMuted} soft />
                       )}
                     </View>
                   )}
@@ -836,23 +867,7 @@ export default function CommunityScreen() {
   return (
     <View style={styles.container}>
       <ContentColumn>
-        <View style={styles.topTabBar}>
-          {tabs.map(tab => (
-            <Pressable
-              key={tab.key}
-              style={({ pressed }) => [
-                styles.topTab,
-                activeTab === tab.key && styles.topTabActive,
-                pressed && activeTab !== tab.key && { opacity: 0.7 },
-              ]}
-              onPress={() => setActiveTab(tab.key)}
-            >
-              <Text style={[styles.topTabText, activeTab === tab.key && styles.topTabTextActive]}>
-                {tab.label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
+        <SegmentedControl options={tabs} value={activeTab} onChange={setActiveTab} />
 
         {/*
           All four sub-tabs stay mounted; only the active one is visible
@@ -892,7 +907,9 @@ const styles = StyleSheet.create({
   emptyListWithHeader: { flexGrow: 1, paddingTop: spacing.md, justifyContent: 'flex-start' },
 
   // Top tabs — segmented control
-  topTabBar: {
+  // Segmented control — shared by the top sub-tab bar and the forum sort
+  // toggle (see the SegmentedControl component above).
+  segmented: {
     flexDirection: 'row',
     backgroundColor: colors.surfaceLow,
     borderRadius: borderRadius.pill,
@@ -901,22 +918,18 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
     padding: 4,
   },
-  topTab: {
+  segment: {
     flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 5,
     paddingVertical: 10,
     borderRadius: borderRadius.pill,
   },
-  topTabActive: { backgroundColor: colors.primary },
-  topTabText: {
-    fontFamily: fonts.heading,
-    fontSize: 12,
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    color: colors.textMuted,
-  },
-  topTabTextActive: { color: colors.background },
+  segmentActive: { backgroundColor: colors.surfaceHigh },
+  segmentText: { ...type.label, fontSize: 12 },
+  segmentTextActive: { color: colors.primary },
 
   // One of these is visible at a time (see the render comment above); the
   // hidden ones stay mounted so sub-tab switches are instant.
@@ -927,8 +940,8 @@ const styles = StyleSheet.create({
   postCard: { marginHorizontal: spacing.md, marginTop: spacing.md },
   postHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm },
   authorRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  authorName: { fontFamily: fonts.heading, fontSize: 15, letterSpacing: 0.4, color: colors.text },
-  postTime: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
+  authorName: { ...type.heading },
+  postTime: { ...type.caption, marginTop: 1 },
   postTypeBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: spacing.xs },
   postTypeText: {
     fontFamily: fonts.heading,
@@ -989,14 +1002,15 @@ const styles = StyleSheet.create({
   chatRow: { marginHorizontal: spacing.md, marginTop: spacing.sm },
   chatRowInner: { flexDirection: 'row', alignItems: 'center' },
   avatarGroup: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.primary + '18', justifyContent: 'center', alignItems: 'center', marginRight: spacing.md },
+  groupImage: { width: 48, height: 48, borderRadius: borderRadius.md, marginRight: spacing.md, backgroundColor: colors.surfaceLow },
   chatInfo: { flex: 1 },
   chatHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  chatName: { fontFamily: fonts.heading, fontSize: 15, letterSpacing: 0.3, color: colors.text, flex: 1 },
+  chatName: { ...type.heading, flex: 1 },
   chatNameBold: { fontFamily: fonts.headingBold },
-  chatTime: { color: colors.textMuted, fontSize: 12, marginLeft: spacing.sm },
+  chatTime: { ...type.caption, marginLeft: spacing.sm },
   chatPreview: { color: colors.textMuted, fontSize: 13, marginTop: 3 },
   chatPreviewUnread: { color: colors.text },
-  chatMeta: { color: colors.textMuted, fontSize: 12, marginTop: 3 },
+  chatMeta: { ...type.caption, marginTop: 3 },
 
   // Browse groups button
   browseBtn: { marginHorizontal: spacing.md, marginTop: spacing.md },
@@ -1009,7 +1023,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  browseBtnText: { fontFamily: fonts.heading, fontSize: 15, letterSpacing: 0.4, color: colors.text, flex: 1 },
+  browseBtnText: { ...type.heading, flex: 1 },
 
   // Search
   searchBar: {
@@ -1018,29 +1032,16 @@ const styles = StyleSheet.create({
   },
 
   // Forum / Suggestions
-  sortBar: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  sortBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
-    borderRadius: borderRadius.pill,
-    backgroundColor: colors.surface,
-    minHeight: 34,
-  },
-  sortBtnActive: { backgroundColor: colors.primary },
-  sortBtnText: {
-    fontFamily: fonts.heading,
-    fontSize: 12,
-    letterSpacing: 1,
-    textTransform: 'uppercase',
-    color: colors.textMuted,
-  },
-  sortBtnTextActive: { color: colors.background },
   suggestionCard: { marginHorizontal: spacing.md, marginTop: spacing.sm },
   suggestionInner: { flexDirection: 'row' },
-  voteCol: { alignItems: 'center', marginRight: spacing.md, minWidth: 40 },
+  voteCol: {
+    alignItems: 'center',
+    marginRight: spacing.md,
+    minWidth: 40,
+    borderRadius: borderRadius.md,
+    paddingVertical: spacing.xs,
+  },
+  voteColActive: { backgroundColor: colors.primary + '14' },
   voteCount: { fontFamily: fonts.headingBold, fontSize: 14, letterSpacing: 0.3, color: colors.textMuted, marginTop: 2 },
   suggestionContent: { flex: 1 },
   suggestionTopRow: { flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.sm, flexWrap: 'wrap' },
@@ -1052,15 +1053,8 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     color: colors.primary,
   },
-  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: borderRadius.pill },
-  statusText: {
-    fontFamily: fonts.heading,
-    fontSize: 10,
-    letterSpacing: 1,
-    textTransform: 'uppercase',
-  },
-  suggestionTitle: { fontFamily: fonts.heading, fontSize: 16, letterSpacing: 0.3, color: colors.text, marginBottom: 4 },
-  suggestionBody: { color: colors.textMuted, fontSize: 13, lineHeight: 19, marginBottom: spacing.sm },
+  suggestionTitle: { ...type.heading, marginBottom: 4 },
+  suggestionBody: { ...type.body, color: colors.textMuted, marginBottom: spacing.sm },
   suggestionFooter: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   suggestionMeta: { color: colors.textMuted, fontSize: 12 },
   commentCountRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
