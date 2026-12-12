@@ -1390,3 +1390,207 @@ class DmMessagePreviewTests(APITestCase):
             conversation=self.conv, sender=self.alice, content='   ',
         )
         self.assertEqual(_dm_message_preview(message), 'heeft je een bericht gestuurd')
+
+
+class GroupMemberCountTests(APITestCase):
+    """member_count must reflect ALL memberships of the group, not just the
+    requesting user's own row. Regression: GroupsListView used to filter
+    `memberships__user=request.user` on the SAME queryset that annotates
+    `member_count_annotated=Count('memberships')`; Django reused that join
+    for the Count, so every group reported member_count == 1 regardless of
+    its real membership. AvailableGroupsListView, GroupDetailView and
+    UnifiedChatsView never had that bug (no multi-valued pre-filter on the
+    same relation) — all four must agree on the real count of 3."""
+
+    def setUp(self):
+        self.a = make_user('cnt_alice')
+        self.b = make_user('cnt_bob')
+        self.c = make_user('cnt_carol')
+        self.group = Group.objects.create(name='Barrel Aged Society')
+        for user in (self.a, self.b, self.c):
+            GroupMembership.objects.create(group=self.group, user=user)
+        self.client = auth_client(self.a)
+
+    def test_groups_list_member_count(self):
+        resp = self.client.get('/api/community/groups/')
+        self.assertEqual(resp.status_code, 200)
+        group_data = next(g for g in resp.data['groups'] if g['id'] == self.group.id)
+        self.assertEqual(group_data['member_count'], 3)
+
+    def test_available_groups_list_member_count(self):
+        resp = self.client.get('/api/community/groups/available/')
+        self.assertEqual(resp.status_code, 200)
+        group_data = next(g for g in resp.data['groups'] if g['id'] == self.group.id)
+        self.assertEqual(group_data['member_count'], 3)
+
+    def test_group_detail_member_count(self):
+        resp = self.client.get(f'/api/community/groups/{self.group.id}/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['member_count'], 3)
+
+    def test_unified_chats_member_count(self):
+        resp = self.client.get('/api/community/chats/')
+        self.assertEqual(resp.status_code, 200)
+        chat = next(
+            c for c in resp.data['chats']
+            if c['type'] == 'group' and c['id'] == self.group.id
+        )
+        self.assertEqual(chat['member_count'], 3)
+
+
+class GroupMessageSenderIdTests(APITestCase):
+    """The mobile app needs sender_id on group messages to start a DM with
+    the sender from a group chat bubble."""
+
+    def setUp(self):
+        self.a = make_user('sid_alice')
+        self.b = make_user('sid_bob')
+        self.group = Group.objects.create(name='Sender Id Society')
+        GroupMembership.objects.create(group=self.group, user=self.a)
+        GroupMembership.objects.create(group=self.group, user=self.b)
+        self.msg = GroupMessage.objects.create(
+            group=self.group, sender=self.b, content='hallo',
+        )
+
+    def test_group_messages_list_exposes_sender_id(self):
+        resp = auth_client(self.a).get(f'/api/community/groups/{self.group.id}/messages/')
+        self.assertEqual(resp.status_code, 200)
+        by_id = {m['id']: m for m in resp.data['results']}
+        self.assertEqual(by_id[self.msg.id]['sender_id'], self.b.id)
+
+
+class SearchParamTests(APITestCase):
+    """?search= narrows results via content__icontains (and, for feed/
+    suggestions, a couple of extra fields); absent/empty param is a no-op."""
+
+    def setUp(self):
+        self.a = make_user('search_alice')
+        self.b = make_user('search_bob')
+
+    # --- DM messages ---
+
+    def test_dm_messages_search_narrows(self):
+        conv, _ = Conversation.objects.get_or_create_between(self.a, self.b)
+        Message.objects.create(conversation=conv, sender=self.a, content='hoppy IPA talk')
+        Message.objects.create(conversation=conv, sender=self.a, content='random chatter')
+
+        resp = auth_client(self.a).get(
+            f'/api/community/conversations/{conv.id}/messages/?search=IPA'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 1)
+        self.assertIn('IPA', resp.data['results'][0]['content'])
+
+    def test_dm_messages_no_search_returns_everything(self):
+        conv, _ = Conversation.objects.get_or_create_between(self.a, self.b)
+        Message.objects.create(conversation=conv, sender=self.a, content='one')
+        Message.objects.create(conversation=conv, sender=self.a, content='two')
+
+        resp = auth_client(self.a).get(f'/api/community/conversations/{conv.id}/messages/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 2)
+
+    def test_dm_messages_search_non_participant_still_404(self):
+        conv, _ = Conversation.objects.get_or_create_between(self.a, self.b)
+        Message.objects.create(conversation=conv, sender=self.a, content='hoppy IPA talk')
+        outsider = make_user('search_carol')
+
+        resp = auth_client(outsider).get(
+            f'/api/community/conversations/{conv.id}/messages/?search=IPA'
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    # --- Group messages ---
+
+    def test_group_messages_search_narrows(self):
+        group = Group.objects.create(name='Search Society')
+        GroupMembership.objects.create(group=group, user=self.a)
+        GroupMessage.objects.create(group=group, sender=self.a, content='stout szn')
+        GroupMessage.objects.create(group=group, sender=self.a, content='random chatter')
+
+        resp = auth_client(self.a).get(
+            f'/api/community/groups/{group.id}/messages/?search=stout'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 1)
+        self.assertIn('stout', resp.data['results'][0]['content'])
+
+    def test_group_messages_no_search_returns_everything(self):
+        group = Group.objects.create(name='Search Society 2')
+        GroupMembership.objects.create(group=group, user=self.a)
+        GroupMessage.objects.create(group=group, sender=self.a, content='one')
+        GroupMessage.objects.create(group=group, sender=self.a, content='two')
+
+        resp = auth_client(self.a).get(f'/api/community/groups/{group.id}/messages/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 2)
+
+    def test_group_messages_search_non_member_still_403(self):
+        group = Group.objects.create(name='Search Society 3')
+        GroupMembership.objects.create(group=group, user=self.a)
+        GroupMessage.objects.create(group=group, sender=self.a, content='stout szn')
+        outsider = make_user('search_dave')
+
+        resp = auth_client(outsider).get(
+            f'/api/community/groups/{group.id}/messages/?search=stout'
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_group_messages_search_nonexistent_group_still_404(self):
+        resp = auth_client(self.a).get('/api/community/groups/999999/messages/?search=stout')
+        self.assertEqual(resp.status_code, 404)
+
+    # --- Feed ---
+
+    def test_feed_search_narrows_by_content(self):
+        Post.objects.create(author=self.a, content='tasting notes on a hoppy IPA')
+        Post.objects.create(author=self.a, content='just checking in')
+
+        resp = auth_client(self.a).get('/api/community/feed/?search=IPA')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 1)
+
+    def test_feed_search_narrows_by_beer_title(self):
+        Post.objects.create(
+            author=self.a, content='great one', beer_title='Westvleteren 12',
+        )
+        Post.objects.create(author=self.a, content='another post', beer_title='Pilsner Urquell')
+
+        resp = auth_client(self.a).get('/api/community/feed/?search=Westvleteren')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 1)
+        self.assertEqual(resp.data['results'][0]['beer_title'], 'Westvleteren 12')
+
+    def test_feed_no_search_returns_everything(self):
+        Post.objects.create(author=self.a, content='one')
+        Post.objects.create(author=self.a, content='two')
+
+        resp = auth_client(self.a).get('/api/community/feed/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 2)
+
+    # --- Suggestions ---
+
+    def test_suggestions_search_narrows_by_title(self):
+        Suggestion.objects.create(author=self.a, title='More sour beers please', content='x')
+        Suggestion.objects.create(author=self.a, title='Unrelated idea', content='y')
+
+        resp = auth_client(self.a).get('/api/community/suggestions/?search=sour')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 1)
+
+    def test_suggestions_search_narrows_by_content(self):
+        Suggestion.objects.create(author=self.a, title='Idea one', content='bring back barrel aged stouts')
+        Suggestion.objects.create(author=self.a, title='Idea two', content='something else entirely')
+
+        resp = auth_client(self.a).get('/api/community/suggestions/?search=barrel')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 1)
+
+    def test_suggestions_no_search_returns_everything(self):
+        Suggestion.objects.create(author=self.a, title='Idea one', content='x')
+        Suggestion.objects.create(author=self.a, title='Idea two', content='y')
+
+        resp = auth_client(self.a).get('/api/community/suggestions/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 2)

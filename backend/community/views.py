@@ -251,6 +251,12 @@ class FeedView(APIView):
             request.user,
         )
 
+        search = request.query_params.get('search', '').strip()
+        if search:
+            posts = posts.filter(
+                Q(content__icontains=search) | Q(beer_title__icontains=search)
+            )
+
         paginator = FeedCursorPagination()
         page = paginator.paginate_queryset(posts, request)
         serializer = PostSerializer(page, many=True)
@@ -515,6 +521,11 @@ class MessagesListView(APIView):
 
         # Newest first: page 1 = latest messages (mobile renders via inverted list)
         messages = conversation.messages.select_related('sender').order_by('-created_at', '-id')
+
+        search = request.query_params.get('search', '').strip()
+        if search:
+            messages = messages.filter(content__icontains=search)
+
         paginator = MessagePagination()
         page = paginator.paginate_queryset(messages, request)
         serializer = MessageSerializer(page, many=True, context={
@@ -658,8 +669,16 @@ class GroupsListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        # Membership restricted via a subquery (id__in), not a multi-valued
+        # join on the annotated queryset itself — joining memberships__user
+        # directly here would make Django reuse that join for the
+        # member_count_annotated Count('memberships') below, collapsing it
+        # to 1 (only the current user's own membership row) for every group.
         groups = _annotate_groups(
-            Group.objects.filter(is_active=True, memberships__user=request.user).distinct(),
+            Group.objects.filter(
+                is_active=True,
+                id__in=GroupMembership.objects.filter(user=request.user).values('group'),
+            ),
             request.user,
         )
         serializer = GroupSerializer(groups, many=True, context={'request': request})
@@ -754,6 +773,11 @@ class GroupMessagesListView(APIView):
             .select_related('sender', 'sender__community_profile')
             .order_by('-created_at', '-id')
         )
+
+        search = request.query_params.get('search', '').strip()
+        if search:
+            messages = messages.filter(content__icontains=search)
+
         paginator = MessagePagination()
         page = paginator.paginate_queryset(messages, request)
         serializer = GroupMessageSerializer(page, many=True, context={
@@ -983,6 +1007,13 @@ class SuggestionsListView(APIView):
         suggestions = _annotate_suggestions(
             Suggestion.objects.filter(author__is_active=True), request.user,
         )
+
+        search = request.query_params.get('search', '').strip()
+        if search:
+            suggestions = suggestions.filter(
+                Q(title__icontains=search) | Q(content__icontains=search)
+            )
+
         if sort == 'new':
             suggestions = suggestions.order_by('-created_at')
         else:
