@@ -1,16 +1,22 @@
 """
 Tests for the service community API (/api/service/community/) — hob's
 "sales held in app groups" surface: group roster + chronological group-chat
-transcript for a date range.
+transcript for a date range (both GET), plus posting a prepared beer
+announcement into a group as normal GroupMessages (the one POST endpoint).
 
-Auth mirrors /api/service/loyalty/ (same shared secret, same X-Signature
-header, same sha256=<hex>/compare_digest check) but signs the raw QUERY
-STRING instead of the POST body, since these endpoints are GET with
-query-string filters. See community/service_api.py:verify_service_hmac_get
-for the deviation note — flagged to the caller, not invented in secret.
+Auth for the GET endpoints mirrors /api/service/loyalty/ (same shared
+secret, same X-Signature header, same sha256=<hex>/compare_digest check) but
+signs the raw QUERY STRING instead of the POST body, since these endpoints
+are GET with query-string filters. See
+community/service_api.py:verify_service_hmac_get for the deviation note —
+flagged to the caller, not invented in secret.
+
+The POST endpoint (announce) uses the original, unmodified convention —
+signs the raw POST body — via verify_service_hmac_post.
 """
 import hashlib
 import hmac
+import json
 from datetime import datetime, timezone as dt_timezone
 
 from django.contrib.auth import get_user_model
@@ -31,10 +37,18 @@ def messages_url(group_id):
     return f'/api/service/community/groups/{group_id}/messages/'
 
 
+def announce_url(group_id):
+    return f'/api/service/community/groups/{group_id}/announce/'
+
+
 def sign(query_string: str, secret: str = SECRET) -> str:
     return 'sha256=' + hmac.new(
         secret.encode(), query_string.encode(), hashlib.sha256
     ).hexdigest()
+
+
+def sign_body(body: bytes, secret: str = SECRET) -> str:
+    return 'sha256=' + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
 def make_user(tag, **extra):
@@ -350,3 +364,308 @@ class ServiceCommunityApiTests(TestCase):
             small_count, large_count,
             f'messages/ query count scales with rows ({small_count} -> {large_count})',
         )
+
+
+@override_settings(SERVICE_API_HMAC_SECRET=SECRET)
+class ServiceCommunityAnnounceApiTests(TestCase):
+    """POST /api/service/community/groups/<id>/announce/ — signs the raw
+    POST body (verify_service_hmac_post), not the query string."""
+
+    def _post(self, url, payload, secret=SECRET, sign_with=None):
+        body = json.dumps(payload).encode('utf-8')
+        signature = sign_body(sign_with if sign_with is not None else body, secret)
+        return self.client.post(
+            url, data=body, content_type='application/json',
+            **{'HTTP_X_SIGNATURE': signature},
+        )
+
+    def _staff_sender(self, tag='staffer'):
+        return make_user(tag, is_staff=True)
+
+    # --- auth plumbing ----------------------------------------------------
+
+    def test_missing_signature_rejected(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self.client.post(
+            announce_url(group.id),
+            data=json.dumps({
+                'sender_app_user_id': sender.id,
+                'messages': [{'content': 'hello'}],
+            }).encode('utf-8'),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_bad_signature_rejected(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': sender.id, 'messages': [{'content': 'hello'}]},
+            secret='wrong',
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_signature_is_over_body_not_query_string(self):
+        """Signing the (empty) query string instead of the body must fail —
+        this endpoint uses the POST-body convention, not the GET one."""
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        body = json.dumps({
+            'sender_app_user_id': sender.id,
+            'messages': [{'content': 'hello'}],
+        }).encode('utf-8')
+        response = self.client.post(
+            announce_url(group.id), data=body, content_type='application/json',
+            HTTP_X_SIGNATURE=sign(''),
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    @override_settings(SERVICE_API_HMAC_SECRET='')
+    def test_unconfigured_api_disabled(self):
+        group = Group.objects.create(name='Announce group')
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': 1, 'messages': [{'content': 'hello'}]},
+        )
+        self.assertEqual(response.status_code, 503)
+
+    def test_get_rejected(self):
+        group = Group.objects.create(name='Announce group')
+        response = self.client.get(
+            announce_url(group.id), HTTP_X_SIGNATURE=sign_body(b'')
+        )
+        self.assertEqual(response.status_code, 405)
+
+    # --- sender / group checks ---------------------------------------------
+
+    def test_non_staff_sender_forbidden_and_nothing_created(self):
+        group = Group.objects.create(name='Announce group')
+        sender = make_user('regular')  # is_staff defaults False
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': sender.id, 'messages': [{'content': 'hello'}]},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_unknown_sender_400(self):
+        group = Group.objects.create(name='Announce group')
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': 999999, 'messages': [{'content': 'hello'}]},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_unknown_group_404(self):
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(999999),
+            {'sender_app_user_id': sender.id, 'messages': [{'content': 'hello'}]},
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_inactive_group_404(self):
+        group = Group.objects.create(name='Retired', is_active=False)
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': sender.id, 'messages': [{'content': 'hello'}]},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_sender_need_not_be_a_group_member(self):
+        """Staff announcements may go to any active group; the sender does
+        not need a GroupMembership row."""
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        self.assertFalse(
+            GroupMembership.objects.filter(group=group, user=sender).exists()
+        )
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': sender.id, 'messages': [{'content': 'hello'}]},
+        )
+        self.assertEqual(response.status_code, 201)
+
+    # --- messages validation ------------------------------------------------
+
+    def test_empty_messages_list_400(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': sender.id, 'messages': []},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_missing_messages_400(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id), {'sender_app_user_id': sender.id},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_too_many_messages_400(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {
+                'sender_app_user_id': sender.id,
+                'messages': [{'content': f'm{i}'} for i in range(61)],
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_exactly_60_messages_allowed(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {
+                'sender_app_user_id': sender.id,
+                'messages': [{'content': f'm{i}'} for i in range(60)],
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(GroupMessage.objects.count(), 60)
+
+    def test_blank_content_400_atomic(self):
+        """A blank content anywhere in the batch (here: last item) must
+        fail the whole request and create nothing — not just skip that one."""
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {
+                'sender_app_user_id': sender.id,
+                'messages': [
+                    {'content': 'good one'},
+                    {'content': '   '},
+                ],
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_missing_content_400(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {'sender_app_user_id': sender.id, 'messages': [{'beer_title': 'IPA'}]},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_content_too_long_400_atomic(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {
+                'sender_app_user_id': sender.id,
+                'messages': [
+                    {'content': 'fits fine'},
+                    {'content': 'x' * 1001},
+                ],
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(GroupMessage.objects.count(), 0)
+
+    def test_content_of_exactly_1000_chars_allowed(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender()
+        response = self._post(
+            announce_url(group.id),
+            {
+                'sender_app_user_id': sender.id,
+                'messages': [{'content': 'x' * 1000}],
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+
+    # --- happy path -----------------------------------------------------
+
+    def test_happy_path_creates_messages_in_order_with_fields(self):
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender('announcer')
+        payload = {
+            'sender_app_user_id': sender.id,
+            'messages': [
+                {
+                    'content': 'A | Brouwerij X - Saison',
+                    'beer_id': 'bx-1',
+                    'beer_title': 'Saison Dupont',
+                    'beer_image_url': 'https://cdn.shopify.com/a.jpg',
+                    'beer_style': 'Saison',
+                },
+                {'content': 'B | Brouwerij Y - Stout'},
+            ],
+        }
+        response = self._post(announce_url(group.id), payload)
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+
+        self.assertEqual(data['group'], {'id': group.id, 'name': group.name})
+        self.assertEqual(len(data['created']), 2)
+        for entry in data['created']:
+            self.assertIn('id', entry)
+            self.assertIn('created_at', entry)
+
+        messages = list(GroupMessage.objects.filter(group=group).order_by('id'))
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0].content, 'A | Brouwerij X - Saison')
+        self.assertEqual(messages[0].sender_id, sender.id)
+        self.assertEqual(messages[0].beer_id, 'bx-1')
+        self.assertEqual(messages[0].beer_title, 'Saison Dupont')
+        self.assertEqual(messages[0].beer_image_url, 'https://cdn.shopify.com/a.jpg')
+        self.assertEqual(messages[0].beer_style, 'Saison')
+        self.assertEqual(messages[1].content, 'B | Brouwerij Y - Stout')
+        self.assertEqual(messages[1].sender_id, sender.id)
+        self.assertEqual(messages[1].beer_id, '')
+        self.assertEqual(messages[1].beer_title, '')
+        self.assertEqual(messages[1].beer_image_url, '')
+        self.assertEqual(messages[1].beer_style, '')
+        # Order preserved: ids increase in request order.
+        self.assertLess(messages[0].id, messages[1].id)
+
+    def test_happy_path_messages_visible_via_group_messages_api(self):
+        """Announced messages are normal GroupMessages: they show up through
+        the existing GET transcript endpoint afterwards."""
+        group = Group.objects.create(name='Announce group')
+        sender = self._staff_sender('visible')
+        response = self._post(
+            announce_url(group.id),
+            {
+                'sender_app_user_id': sender.id,
+                'messages': [{'content': 'visible announcement'}],
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+
+        today = today_local_iso()
+        get_response = self.client.get(
+            messages_url(group.id) + f'?start={today}&end={today}',
+            HTTP_X_SIGNATURE=sign(f'start={today}&end={today}'),
+        )
+        self.assertEqual(get_response.status_code, 200)
+        contents = [m['content'] for m in get_response.json()['results']]
+        self.assertIn('visible announcement', contents)
+        sender_payload = next(
+            m['sender'] for m in get_response.json()['results']
+            if m['content'] == 'visible announcement'
+        )
+        self.assertEqual(sender_payload['app_user_id'], sender.id)
+        self.assertTrue(sender_payload['is_staff'])
