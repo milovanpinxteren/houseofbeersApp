@@ -34,7 +34,7 @@ export function ReactionBar({ reactions, mine = [], onToggle, align }: ReactionB
             key={emoji}
             onPress={onToggle ? () => onToggle(emoji) : undefined}
             disabled={!onToggle}
-            hitSlop={4}
+            hitSlop={6}
             style={({ pressed }) => [
               styles.pill,
               isMine && styles.pillMine,
@@ -55,32 +55,31 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 4,
-    // Tuck into the bubble's bottom corner.
-    marginTop: -6,
-    marginBottom: 2,
-    zIndex: 1,
+    // A normal row below the bubble — no overlap, no negative margin.
+    marginTop: 2,
   },
-  left: { alignSelf: 'flex-start', marginLeft: 6 },
-  right: { alignSelf: 'flex-end', marginRight: 6 },
+  left: { alignSelf: 'flex-start' },
+  right: { alignSelf: 'flex-end' },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 4,
     backgroundColor: colors.surfaceHigh,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     borderRadius: borderRadius.pill,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    minHeight: 24,
   },
   pillMine: {
     backgroundColor: colors.primary + '18',
     borderColor: colors.primary,
   },
-  emoji: { fontSize: 12 },
+  emoji: { fontSize: 14 },
   count: {
     fontFamily: fonts.heading,
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 0.3,
     color: colors.textMuted,
   },

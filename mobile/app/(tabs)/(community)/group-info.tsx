@@ -1,18 +1,59 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, Alert } from 'react-native';
+import { View, Text, StyleSheet, Pressable, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useLanguage } from '../../../src/context/LanguageContext';
+import { useAuth } from '../../../src/context/AuthContext';
 import { t } from '../../../src/i18n';
 import { colors, spacing, fonts, type } from '../../../src/theme/colors';
 import {
-  Screen, Card, ListItem, SectionHeader, Button, EmptyState, Skeleton, useToast,
+  Screen, Card, SectionHeader, Button, EmptyState, Skeleton, useToast,
 } from '../../../src/components/ui';
-import { getGroupDetail, leaveGroup, GroupDetail } from '../../../src/api/community';
+import { Avatar } from '../../../src/components/chat';
+import { useStartDm } from '../../../src/hooks/useStartDm';
+import { getGroupDetail, leaveGroup, GroupDetail, GroupMember } from '../../../src/api/community';
+
+// A member row needs an Avatar monogram on the left (to match the members
+// directory look) and a trailing DM icon button — neither fits ListItem's
+// API (icon is an Ionicon name only, not an arbitrary node), so this is a
+// small bespoke row rather than a ListItem with hacked-in internals.
+function MemberRow({
+  member, isLast, isSelf, onMessage,
+}: { member: GroupMember; isLast: boolean; isSelf: boolean; onMessage: () => void }) {
+  return (
+    <Pressable
+      onPress={() => router.push(`/(tabs)/(community)/member-profile?userId=${member.user_id}`)}
+      style={({ pressed }) => [
+        styles.memberRow,
+        !isLast && styles.memberRowDivider,
+        pressed && styles.memberRowPressed,
+      ]}
+    >
+      <Avatar name={member.display_name} userId={member.user_id} size="sm" />
+      <Text style={styles.memberRowLabel} numberOfLines={1}>{member.display_name}</Text>
+      {member.role === 'admin' && (
+        <View style={styles.adminBadge}>
+          <Text style={styles.adminBadgeText}>{t('community.admin')}</Text>
+        </View>
+      )}
+      {!isSelf && (
+        <Pressable
+          onPress={onMessage}
+          hitSlop={8}
+          style={({ pressed }) => [styles.dmBtn, pressed && { opacity: 0.6 }]}
+        >
+          <Ionicons name="chatbubble-outline" size={19} color={colors.primary} />
+        </Pressable>
+      )}
+    </Pressable>
+  );
+}
 
 export default function GroupInfoScreen() {
   const { language } = useLanguage();
+  const { user } = useAuth();
   const { showToast } = useToast();
+  const { startDm } = useStartDm();
   const { groupId } = useLocalSearchParams<{ groupId: string }>();
   const gId = parseInt(groupId || '0', 10);
   const [group, setGroup] = useState<GroupDetail | null>(null);
@@ -74,7 +115,7 @@ export default function GroupInfoScreen() {
         <Text style={styles.groupName}>{group.name}</Text>
         {group.description ? <Text style={styles.groupDesc}>{group.description}</Text> : null}
         <Text style={styles.memberCount}>
-          {group.member_count} {t('community.groupMembers').toLowerCase()}
+          {t('community.groupMembersCount', { count: group.member_count })}
         </Text>
       </View>
 
@@ -82,17 +123,12 @@ export default function GroupInfoScreen() {
       <SectionHeader title={t('community.groupMembers')} />
       <Card padded={false}>
         {group.members.map((member, index) => (
-          <ListItem
+          <MemberRow
             key={member.user_id}
-            icon="person"
-            label={member.display_name}
-            right={member.role === 'admin' ? (
-              <View style={styles.adminBadge}>
-                <Text style={styles.adminBadgeText}>{t('community.admin')}</Text>
-              </View>
-            ) : undefined}
-            onPress={() => router.push(`/(tabs)/(community)/member-profile?userId=${member.user_id}`)}
-            last={index === group.members.length - 1}
+            member={member}
+            isLast={index === group.members.length - 1}
+            isSelf={member.user_id === user?.id}
+            onMessage={() => startDm(member.user_id, member.display_name)}
           />
         ))}
       </Card>
@@ -135,6 +171,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
   memberCount: { color: colors.textMuted, fontSize: 12, marginTop: spacing.sm },
+  memberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: spacing.md,
+    gap: spacing.md,
+  },
+  memberRowDivider: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  memberRowPressed: { backgroundColor: colors.surfaceHigh },
+  memberRowLabel: { flex: 1, fontSize: 15, fontWeight: '500', color: colors.text },
+  dmBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   adminBadge: {
     backgroundColor: colors.primary + '1f',
     paddingHorizontal: spacing.sm,

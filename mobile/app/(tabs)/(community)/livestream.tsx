@@ -738,6 +738,9 @@ export default function LivestreamScreen() {
           reactions={msg.reactions}
           mine={msg.mine}
           onToggleReaction={(emoji) => handleToggleReaction(msg, emoji)}
+          onPress={
+            msg.is_system ? undefined : () => setSheetMessage(msg)
+          }
           onLongPress={
             msg.is_system ? undefined : () => setSheetMessage(msg)
           }

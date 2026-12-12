@@ -13,6 +13,8 @@ interface ReactionSheetProps {
   mine?: string[];
   onReact: (emoji: string) => void;
   onCopy: () => void;
+  /** Omit to hide the row (not a group chat / own message / no sender id). */
+  onReplyPrivately?: () => void;
   /** Omit to hide the delete row (not own message / not staff). */
   onDelete?: () => void;
 }
@@ -23,7 +25,7 @@ interface ReactionSheetProps {
  * as the app's other sheets — no bottom-sheet dependency.
  */
 export function ReactionSheet({
-  visible, onClose, mine = [], onReact, onCopy, onDelete,
+  visible, onClose, mine = [], onReact, onCopy, onReplyPrivately, onDelete,
 }: ReactionSheetProps) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -71,6 +73,16 @@ export function ReactionSheet({
           </View>
 
           <View style={styles.divider} />
+
+          {onReplyPrivately && (
+            <Pressable
+              onPress={() => { onReplyPrivately(); onClose(); }}
+              style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+            >
+              <Ionicons name="arrow-undo-outline" size={19} color={colors.text} />
+              <Text style={styles.actionLabel}>{t('community.replyPrivately')}</Text>
+            </Pressable>
+          )}
 
           <Pressable
             onPress={() => { onCopy(); onClose(); }}

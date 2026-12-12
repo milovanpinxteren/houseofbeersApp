@@ -12,10 +12,21 @@ import { t } from '../i18n';
 import { colors, spacing, borderRadius, fonts } from '../theme/colors';
 import { ContentColumn, EmptyState, Skeleton, useToast } from './ui';
 import { PaginatedResponse, ReactionMap, ReactionResponse } from '../api/community';
+import { useStartDm } from '../hooks/useStartDm';
 import {
   Avatar, DaySeparator, MessageBubble, MessageComposer, ReactionSheet,
   GroupedPosition,
 } from './chat';
+
+// Reply-privately quote prefix: "> <name>: <first ~100 chars>…\n\n".
+const QUOTE_MAX_CHARS = 100;
+
+function buildQuote(senderName: string, content: string): string {
+  const trimmed = content.length > QUOTE_MAX_CHARS
+    ? content.slice(0, QUOTE_MAX_CHARS).trimEnd() + '…'
+    : content;
+  return `> ${senderName}: ${trimmed}\n\n`;
+}
 
 export interface ChatMessage {
   id: number;
@@ -39,8 +50,11 @@ interface ChatScreenProps {
   /** Toggle an emoji reaction. Omit to disable reactions entirely. */
   onReact?: (messageId: number, emoji: string) => Promise<ReactionResponse>;
   markRead?: () => Promise<void>;
+  /** Also doubles as "this is a group chat" — gates the reply-privately row. */
   showSenderNames?: boolean;
   headerAction?: React.ReactNode;
+  /** Seeds the composer once on mount (e.g. a "reply privately" quote). Never re-applied on re-render or poll. */
+  prefill?: string;
 }
 
 const RUN_WINDOW_MS = 5 * 60 * 1000;
@@ -94,18 +108,22 @@ function LoadingBubbles() {
 
 export default function ChatScreen({
   title, fetchMessages, onSend, onDeleteMessage, onReact, markRead,
-  showSenderNames, headerAction,
+  showSenderNames, headerAction, prefill,
 }: ChatScreenProps) {
   const { language } = useLanguage();
   const { user } = useAuth();
   const { showToast } = useToast();
+  const { startDm } = useStartDm();
   const isStaff = (user as { is_staff?: boolean } | null)?.is_staff === true;
 
   // Messages are kept newest-first (matches API order + inverted FlatList).
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [text, setText] = useState('');
+  // useState's initializer only runs once on mount, so a "reply privately"
+  // quote seeds the draft exactly once — later re-renders (polling) never
+  // touch it again.
+  const [text, setText] = useState(prefill ?? '');
   const [isSending, setIsSending] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [sheetMsg, setSheetMsg] = useState<ChatMessage | null>(null);
@@ -326,6 +344,11 @@ export default function ChatScreen({
     } catch {}
   }, [showToast]);
 
+  const handleReplyPrivately = useCallback((msg: ChatMessage) => {
+    const senderName = msg.sender_name ?? '';
+    startDm(msg.sender_id, senderName, buildQuote(senderName, msg.content));
+  }, [startDm]);
+
   const handleDelete = useCallback(async (msg: ChatMessage) => {
     try {
       await onDeleteMessage(msg.id);
@@ -372,6 +395,10 @@ export default function ChatScreen({
   }, [messages, user?.id, showSenderNames]);
 
   const sheetIsOwn = sheetMsg?.sender_id === user?.id;
+  // Group chats only, and only on someone else's message — see MessageBubble's
+  // showSenderNames semantics above (also reused as the "is group chat" flag).
+  const canReplyPrivately = !!showSenderNames && !!sheetMsg && !sheetIsOwn
+    && typeof sheetMsg.sender_id === 'number';
 
   if (isLoading) {
     return (
@@ -427,6 +454,7 @@ export default function ChatScreen({
                 reactions={msg.reactions}
                 mine={msg.mine}
                 onToggleReaction={onReact ? (emoji) => handleToggleReaction(msg, emoji) : undefined}
+                onPress={msg.pending ? undefined : () => setSheetMsg(msg)}
                 onLongPress={msg.pending ? undefined : () => setSheetMsg(msg)}
               />
             );
@@ -473,6 +501,9 @@ export default function ChatScreen({
         mine={sheetMsg?.mine}
         onReact={(emoji) => { if (sheetMsg) handleToggleReaction(sheetMsg, emoji); }}
         onCopy={() => { if (sheetMsg) handleCopy(sheetMsg); }}
+        onReplyPrivately={canReplyPrivately && sheetMsg
+          ? () => handleReplyPrivately(sheetMsg)
+          : undefined}
         onDelete={sheetMsg && (sheetIsOwn || isStaff)
           ? () => handleDelete(sheetMsg)
           : undefined}

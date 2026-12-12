@@ -3,15 +3,16 @@ import {
   View, Text, StyleSheet, Image,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams, router } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useLanguage } from '../../../src/context/LanguageContext';
 import { useAuth } from '../../../src/context/AuthContext';
 import { t } from '../../../src/i18n';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
-import { Button, Card, EmptyState, Screen, SectionHeader, Skeleton, SkeletonCard, useToast } from '../../../src/components/ui';
+import { Button, Card, EmptyState, Screen, SectionHeader, Skeleton, SkeletonCard } from '../../../src/components/ui';
 import { Avatar } from '../../../src/components/chat';
+import { useStartDm } from '../../../src/hooks/useStartDm';
 import {
-  getMemberProfile, getOrCreateConversation,
+  getMemberProfile,
   MemberProfileResponse, Post, CachedCheckin, MemberFavorite,
 } from '../../../src/api/community';
 
@@ -22,8 +23,7 @@ export default function MemberProfileScreen() {
   const [data, setData] = useState<MemberProfileResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isMessaging, setIsMessaging] = useState(false);
-  const { showToast } = useToast();
+  const { startDm, isStarting: isMessaging } = useStartDm();
 
   const userIdNum = parseInt(userId || '0', 10);
   const isOwnProfile = user?.id === userIdNum;
@@ -43,17 +43,8 @@ export default function MemberProfileScreen() {
 
   useEffect(() => { loadProfile(); }, [loadProfile]);
 
-  const handleMessage = async () => {
-    if (isMessaging) return;
-    setIsMessaging(true);
-    try {
-      const conv = await getOrCreateConversation(userIdNum);
-      router.push(`/(tabs)/(community)/conversation?conversationId=${conv.id}&name=${encodeURIComponent(data?.profile.display_name_resolved || '')}`);
-    } catch {
-      showToast(t('community.loadError'), 'error');
-    } finally {
-      setIsMessaging(false);
-    }
+  const handleMessage = () => {
+    startDm(userIdNum, data?.profile.display_name_resolved || '');
   };
 
   if (isLoading) {

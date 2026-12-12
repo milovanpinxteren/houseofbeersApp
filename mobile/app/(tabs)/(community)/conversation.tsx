@@ -7,7 +7,9 @@ import {
 } from '../../../src/api/community';
 
 export default function ConversationScreen() {
-  const { conversationId, name } = useLocalSearchParams<{ conversationId: string; name: string }>();
+  const { conversationId, name, prefill } = useLocalSearchParams<{
+    conversationId: string; name: string; prefill?: string;
+  }>();
   const convId = parseInt(conversationId || '0', 10);
 
   const fetchMessages = useCallback((page: number) => getMessages(convId, page), [convId]);
@@ -22,6 +24,7 @@ export default function ConversationScreen() {
   return (
     <ChatScreen
       title={name || ''}
+      prefill={prefill}
       fetchMessages={fetchMessages}
       onSend={handleSend}
       onDeleteMessage={handleDelete}

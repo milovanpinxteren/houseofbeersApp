@@ -69,7 +69,7 @@ export default function BrowseGroupsScreen() {
               <View style={styles.groupInfo}>
                 <Text style={styles.groupName} numberOfLines={1}>{item.name}</Text>
                 <Text style={styles.groupMeta}>
-                  {item.member_count} {t('community.groupMembers').toLowerCase()}
+                  {t('community.groupMembersCount', { count: item.member_count })}
                 </Text>
               </View>
               {item.is_member ? (

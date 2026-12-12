@@ -696,6 +696,11 @@ export default {
     leaveGroupConfirm: 'Weet je zeker dat je deze groep wilt verlaten?',
     leaveError: 'Groep verlaten is niet gelukt. Probeer het opnieuw.',
     groupMembers: 'Leden',
+    // Pluralized member count ("1 lid" vs "N leden") — i18n-js resolves this
+    // via its default (English-identical for nl: one/other) pluralizer when
+    // `count` is passed to t(). Use this for counts, keep groupMembers above
+    // for the section header label.
+    groupMembersCount: { one: '1 lid', other: '%{count} leden' },
     groupInfo: 'Groepsinfo',
     noGroups: 'Nog geen groepen',
     noGroupsHint: 'Bekijk beschikbare groepen om deel te nemen',
@@ -753,6 +758,8 @@ export default {
     // Reacties & gedeelde chat-UI
     copyMessage: 'Kopiëren',
     copied: 'Gekopieerd',
+    replyPrivately: 'Privé antwoorden',
+    dmUnavailable: 'Dit lid is niet bereikbaar via DM',
     reactError: 'Reactie kon niet worden opgeslagen. Probeer het opnieuw.',
     newMessage: '1 nieuw bericht',
     newMessages: '%{count} nieuwe berichten',

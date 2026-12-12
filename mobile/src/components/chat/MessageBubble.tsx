@@ -31,6 +31,9 @@ interface MessageBubbleProps {
   reactions?: Record<string, number>;
   mine?: string[];
   onToggleReaction?: (emoji: string) => void;
+  /** Tap to open the reaction sheet — the primary way in on a touch device. */
+  onPress?: () => void;
+  /** Kept alongside onPress for parity with existing chat-app muscle memory. */
   onLongPress?: () => void;
 }
 
@@ -42,7 +45,7 @@ interface MessageBubbleProps {
 export function MessageBubble({
   isOwn, text, createdAt, authorName, avatarName, avatarUserId, showAvatar,
   isSystem, beerTitle, pending, showStatus, grouped = 'single', showTime = true,
-  reactions, mine, onToggleReaction, onLongPress,
+  reactions, mine, onToggleReaction, onPress, onLongPress,
 }: MessageBubbleProps) {
   if (isSystem) {
     return (
@@ -75,6 +78,7 @@ export function MessageBubble({
 
   const bubble = (
     <Pressable
+      onPress={onPress}
       onLongPress={onLongPress}
       delayLongPress={400}
       style={({ pressed }) => [
@@ -82,7 +86,7 @@ export function MessageBubble({
         jumbo ? styles.jumboBubble : isOwn ? styles.ownBubble : styles.otherBubble,
         !jumbo && cornerStyle,
         isOwn ? styles.alignOwn : styles.alignOther,
-        pressed && onLongPress && { opacity: 0.85 },
+        pressed && (onPress || onLongPress) && { opacity: 0.85 },
       ]}
     >
       {authorName ? <Text style={styles.senderName}>{authorName}</Text> : null}

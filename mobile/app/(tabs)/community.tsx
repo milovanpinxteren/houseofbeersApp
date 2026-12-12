@@ -340,7 +340,7 @@ function GroupsTab() {
             <View style={styles.chatInfo}>
               <Text style={styles.chatName}>{item.name}</Text>
               {item.description ? <Text style={styles.chatPreview} numberOfLines={1}>{item.description}</Text> : null}
-              <Text style={styles.chatMeta}>{item.member_count} {t('community.groupMembers').toLowerCase()}</Text>
+              <Text style={styles.chatMeta}>{t('community.groupMembersCount', { count: item.member_count })}</Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </View>
@@ -447,7 +447,7 @@ function ChatsTab({ userId }: { userId: number }) {
                     <Text style={[styles.chatPreview, item.unread_count > 0 && styles.chatPreviewUnread]} numberOfLines={1}>{preview}</Text>
                   ) : (
                     item.type === 'group' && item.member_count ? (
-                      <Text style={styles.chatMeta}>{item.member_count} {t('community.groupMembers').toLowerCase()}</Text>
+                      <Text style={styles.chatMeta}>{t('community.groupMembersCount', { count: item.member_count })}</Text>
                     ) : null
                   )}
                 </View>

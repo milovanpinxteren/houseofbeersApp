@@ -691,6 +691,9 @@ export default {
     leaveGroupConfirm: 'Are you sure you want to leave this group?',
     leaveError: 'Could not leave the group. Please try again.',
     groupMembers: 'Members',
+    // Pluralized member count — see nl.ts for why count renders use this
+    // and groupMembers above stays for the section header label.
+    groupMembersCount: { one: '1 member', other: '%{count} members' },
     groupInfo: 'Group Info',
     noGroups: 'No groups yet',
     noGroupsHint: 'Browse available groups to join',
@@ -748,6 +751,8 @@ export default {
     // Reactions & shared chat UI
     copyMessage: 'Copy',
     copied: 'Copied',
+    replyPrivately: 'Reply privately',
+    dmUnavailable: "This member can't receive DMs",
     reactError: 'Could not update your reaction. Please try again.',
     newMessage: '1 new message',
     newMessages: '%{count} new messages',
