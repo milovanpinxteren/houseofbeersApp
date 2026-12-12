@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { View, Text, StyleSheet, FlatList, RefreshControl } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useLanguage } from '../../../src/context/LanguageContext';
 import { t } from '../../../src/i18n';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
-import { Card, Button, ContentColumn, EmptyState, SkeletonCard, useToast } from '../../../src/components/ui';
+import { Card, Button, ContentColumn, EmptyState, SearchBar, SkeletonCard, useToast } from '../../../src/components/ui';
 import { getAvailableGroups, joinGroup, Group } from '../../../src/api/community';
+import { normalize, tokenize, fuzzyScore } from '../../../src/utils/fuzzySearch';
 
 export default function BrowseGroupsScreen() {
   const { language } = useLanguage();
@@ -15,6 +16,7 @@ export default function BrowseGroupsScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [joiningId, setJoiningId] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
 
   const load = useCallback(async () => {
     try { const data = await getAvailableGroups(); setGroups(data.groups); }
@@ -22,6 +24,20 @@ export default function BrowseGroupsScreen() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  // Small, fully-loaded list — filter client-side like the Groups tab does.
+  const queryTokens = useMemo(() => tokenize(searchQuery), [searchQuery]);
+  const filteredGroups = useMemo(() => {
+    if (queryTokens.length === 0) return groups;
+    const scored: { group: Group; score: number }[] = [];
+    for (const group of groups) {
+      const score = fuzzyScore(queryTokens, normalize(`${group.name} ${group.description}`));
+      if (score !== null) scored.push({ group, score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((s) => s.group);
+  }, [groups, queryTokens]);
+  const isSearching = queryTokens.length > 0;
 
   const handleJoin = async (groupId: number) => {
     setJoiningId(groupId);
@@ -55,8 +71,19 @@ export default function BrowseGroupsScreen() {
     <View style={styles.container}>
       <ContentColumn>
       <FlatList
-        data={groups}
+        data={filteredGroups}
         keyExtractor={(item) => item.id.toString()}
+        ListHeaderComponent={
+          // Only worth a search bar once there's more than a handful to filter.
+          groups.length > 5 ? (
+            <SearchBar
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={t('community.searchPlaceholder')}
+              style={styles.searchBar}
+            />
+          ) : null
+        }
         renderItem={({ item }) => (
           <Card
             style={styles.groupCard}
@@ -96,11 +123,19 @@ export default function BrowseGroupsScreen() {
         )}
         ListEmptyComponent={
           <View style={styles.emptyWrap}>
-            <EmptyState
-              icon="people-outline"
-              title={t('community.noGroups')}
-              message={t('community.noGroupsHint')}
-            />
+            {isSearching ? (
+              <EmptyState
+                icon="search"
+                title={t('community.noSearchResultsTitle')}
+                message={t('community.noSearchResultsText', { query: searchQuery })}
+              />
+            ) : (
+              <EmptyState
+                icon="people-outline"
+                title={t('community.noGroups')}
+                message={t('community.noGroupsHint')}
+              />
+            )}
           </View>
         }
         refreshControl={
@@ -110,7 +145,7 @@ export default function BrowseGroupsScreen() {
             tintColor={colors.primary}
           />
         }
-        contentContainerStyle={groups.length === 0 ? { flex: 1 } : styles.listContent}
+        contentContainerStyle={filteredGroups.length === 0 ? { flex: 1 } : styles.listContent}
       />
       </ContentColumn>
     </View>
@@ -120,6 +155,7 @@ export default function BrowseGroupsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   listContent: { padding: spacing.md, paddingBottom: spacing.xl },
+  searchBar: { marginBottom: spacing.sm },
   groupCard: { marginBottom: spacing.sm },
   cardRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   avatar: {

@@ -3,7 +3,6 @@ import {
   View,
   Text,
   FlatList,
-  TextInput,
   Pressable,
   StyleSheet,
   RefreshControl,
@@ -20,7 +19,7 @@ import {
   MissedSale,
 } from '../../../src/api/orders';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
-import { ContentColumn, EmptyState, SkeletonCard } from '../../../src/components/ui';
+import { ContentColumn, EmptyState, SearchBar, SkeletonCard } from '../../../src/components/ui';
 import { PickupSection } from '../../../src/components/PickupSection';
 import { DraftOrdersSection } from '../../../src/components/DraftOrdersSection';
 import { MissedItemsBlock } from '../../../src/components/MissedItemsBlock';
@@ -620,29 +619,13 @@ export default function OrdersScreen() {
 
       {orders.length > 0 && (
         <>
-          <View style={styles.searchBar}>
-            <Ionicons name="search" size={18} color={colors.textMuted} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder={t('orders.searchPlaceholder')}
-              placeholderTextColor={colors.textMuted}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              autoCorrect={false}
-              autoCapitalize="none"
-              returnKeyType="search"
-              clearButtonMode="never"
-            />
-            {searchQuery ? (
-              <Pressable
-                onPress={() => setSearchQuery('')}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                style={({ pressed }) => pressed && styles.pressed}
-              >
-                <Ionicons name="close-circle" size={18} color={colors.textMuted} />
-              </Pressable>
-            ) : null}
-          </View>
+          <SearchBar
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder={t('orders.searchPlaceholder')}
+            autoCapitalize="none"
+            style={styles.searchBar}
+          />
 
           {showFilters && (
             <View style={styles.toolbar}>
@@ -985,21 +968,8 @@ const styles = StyleSheet.create({
   },
 
   searchBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.surfaceLow,
     marginTop: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: borderRadius.md,
     minHeight: 46,
-  },
-  searchInput: {
-    flex: 1,
-    color: colors.text,
-    fontSize: 15,
-    // Keeps the row height stable across platforms while typing.
-    paddingVertical: 10,
   },
   toolbar: {
     flexDirection: 'row',

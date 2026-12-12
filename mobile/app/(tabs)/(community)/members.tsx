@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput,
+  View, Text, StyleSheet, FlatList,
   RefreshControl, ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,7 +8,7 @@ import { router } from 'expo-router';
 import { useLanguage } from '../../../src/context/LanguageContext';
 import { t } from '../../../src/i18n';
 import { colors, spacing, borderRadius, fonts } from '../../../src/theme/colors';
-import { Card, ContentColumn, EmptyState, SkeletonCard } from '../../../src/components/ui';
+import { Card, ContentColumn, EmptyState, SearchBar, SkeletonCard } from '../../../src/components/ui';
 import { Avatar } from '../../../src/components/chat';
 import { getMembers, CommunityProfile } from '../../../src/api/community';
 
@@ -110,21 +110,13 @@ export default function MembersScreen() {
   return (
     <View style={styles.container}>
       <ContentColumn>
-      <View style={styles.searchBar}>
-        <Ionicons name="search" size={18} color={colors.textMuted} />
-        <TextInput
-          style={styles.searchInput}
-          placeholder={t('community.searchPlaceholder')}
-          placeholderTextColor={colors.textMuted}
-          value={searchQuery}
-          onChangeText={handleSearchChange}
-        />
-        {searchQuery ? (
-          <TouchableOpacity onPress={handleClearSearch} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <Ionicons name="close-circle" size={18} color={colors.textMuted} />
-          </TouchableOpacity>
-        ) : null}
-      </View>
+      <SearchBar
+        value={searchQuery}
+        onChangeText={handleSearchChange}
+        onClear={handleClearSearch}
+        placeholder={t('community.searchPlaceholder')}
+        style={styles.searchBar}
+      />
       {isLoading ? (
         <View style={styles.skeletonWrap}>
           <SkeletonCard />
@@ -164,17 +156,9 @@ const styles = StyleSheet.create({
   emptyListContent: { flexGrow: 1, justifyContent: 'center' },
 
   searchBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surfaceLow,
     marginHorizontal: spacing.md,
     marginTop: spacing.sm,
-    borderRadius: borderRadius.md,
-    paddingHorizontal: spacing.md,
-    gap: spacing.sm,
-    minHeight: 44,
   },
-  searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },
 
   memberCard: { marginHorizontal: spacing.md, marginTop: spacing.sm },
   memberRow: { flexDirection: 'row', alignItems: 'center' },

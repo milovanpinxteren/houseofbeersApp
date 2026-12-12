@@ -708,6 +708,9 @@ export default {
 
     // Search
     searchPlaceholder: 'Search...',
+    searchMessagesPlaceholder: 'Search this conversation...',
+    noSearchResultsTitle: 'Nothing found',
+    noSearchResultsText: 'No results for "%{query}"',
 
     loadError: 'Failed to load community data',
     postError: 'Failed to create post',

@@ -205,9 +205,11 @@ export async function getMemberProfile(userId: number): Promise<MemberProfileRes
 
 // --- Feed ---
 
-export async function getFeed(cursor?: string): Promise<PaginatedResponse<Post>> {
+export async function getFeed(cursor?: string, search?: string): Promise<PaginatedResponse<Post>> {
   if (cursor) {
-    // DRF CursorPagination returns full URLs — extract the query string
+    // DRF CursorPagination returns full URLs (it rewrites the current
+    // request's query string, so `search` is already baked in) — extract
+    // the query string rather than rebuilding it.
     try {
       const parsed = new URL(cursor);
       return apiFetch<PaginatedResponse<Post>>(`/community/feed/${parsed.search}`);
@@ -215,7 +217,10 @@ export async function getFeed(cursor?: string): Promise<PaginatedResponse<Post>>
       return apiFetch<PaginatedResponse<Post>>(`/community/feed/?cursor=${cursor}`);
     }
   }
-  return apiFetch<PaginatedResponse<Post>>('/community/feed/');
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  const qs = params.toString();
+  return apiFetch<PaginatedResponse<Post>>(`/community/feed/${qs ? `?${qs}` : ''}`);
 }
 
 export async function createPost(data: {
@@ -280,8 +285,10 @@ export async function getOrCreateConversation(userId: number): Promise<Conversat
   });
 }
 
-export async function getMessages(conversationId: number, page = 1): Promise<PaginatedResponse<Message>> {
-  return apiFetch(`/community/conversations/${conversationId}/messages/?page=${page}`);
+export async function getMessages(conversationId: number, page = 1, search?: string): Promise<PaginatedResponse<Message>> {
+  const params = new URLSearchParams({ page: String(page) });
+  if (search) params.set('search', search);
+  return apiFetch(`/community/conversations/${conversationId}/messages/?${params}`);
 }
 
 export async function sendMessage(conversationId: number, data: {
@@ -348,8 +355,10 @@ export async function leaveGroup(groupId: number): Promise<void> {
   await apiFetch(`/community/groups/${groupId}/leave/`, { method: 'POST' });
 }
 
-export async function getGroupMessages(groupId: number, page = 1): Promise<PaginatedResponse<GroupMessage>> {
-  return apiFetch(`/community/groups/${groupId}/messages/?page=${page}`);
+export async function getGroupMessages(groupId: number, page = 1, search?: string): Promise<PaginatedResponse<GroupMessage>> {
+  const params = new URLSearchParams({ page: String(page) });
+  if (search) params.set('search', search);
+  return apiFetch(`/community/groups/${groupId}/messages/?${params}`);
 }
 
 export async function sendGroupMessage(groupId: number, data: {
@@ -414,8 +423,10 @@ export interface SuggestionComment {
   edited_at: string | null;
 }
 
-export async function getSuggestions(page = 1, sort: 'top' | 'new' = 'top'): Promise<PaginatedResponse<Suggestion>> {
-  return apiFetch(`/community/suggestions/?page=${page}&sort=${sort}`);
+export async function getSuggestions(page = 1, sort: 'top' | 'new' = 'top', search?: string): Promise<PaginatedResponse<Suggestion>> {
+  const params = new URLSearchParams({ page: String(page), sort });
+  if (search) params.set('search', search);
+  return apiFetch(`/community/suggestions/?${params}`);
 }
 
 export async function getSuggestionDetail(id: number): Promise<Suggestion> {

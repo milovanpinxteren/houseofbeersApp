@@ -6,6 +6,7 @@ export { ContentColumn } from './ContentColumn';
 export { EmptyState } from './EmptyState';
 export { ListItem } from './ListItem';
 export { Screen } from './Screen';
+export { SearchBar } from './SearchBar';
 export { SectionHeader } from './SectionHeader';
 export { Skeleton, SkeletonCard } from './Skeleton';
 export { ToastProvider, useToast } from './Toast';

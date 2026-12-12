@@ -715,6 +715,9 @@ export default {
 
     // Search
     searchPlaceholder: 'Zoeken...',
+    searchMessagesPlaceholder: 'Zoek in dit gesprek...',
+    noSearchResultsTitle: 'Niets gevonden',
+    noSearchResultsText: 'Geen resultaten voor "%{query}"',
 
     loadError: 'Community laden mislukt',
     postError: 'Bericht plaatsen mislukt',

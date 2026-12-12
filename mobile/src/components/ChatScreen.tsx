@@ -10,9 +10,11 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { t } from '../i18n';
 import { colors, spacing, borderRadius, fonts } from '../theme/colors';
-import { ContentColumn, EmptyState, Skeleton, useToast } from './ui';
+import { ContentColumn, EmptyState, SearchBar, Skeleton, useToast } from './ui';
 import { PaginatedResponse, ReactionMap, ReactionResponse } from '../api/community';
 import { useStartDm } from '../hooks/useStartDm';
+import { tokenize, highlightRanges } from '../utils/fuzzySearch';
+import { timeAgo } from '../utils/timeAgo';
 import {
   Avatar, DaySeparator, MessageBubble, MessageComposer, ReactionSheet,
   GroupedPosition,
@@ -43,8 +45,12 @@ export interface ChatMessage {
 
 interface ChatScreenProps {
   title: string;
-  /** Fetch a page of messages. Page 1 = newest 30, higher pages = older. */
-  fetchMessages: (page: number) => Promise<PaginatedResponse<ChatMessage>>;
+  /**
+   * Fetch a page of messages. Page 1 = newest 30, higher pages = older.
+   * `search`, when passed, scopes the page to matching messages (used by
+   * in-chat message search — see below).
+   */
+  fetchMessages: (page: number, search?: string) => Promise<PaginatedResponse<ChatMessage>>;
   onSend: (content: string) => Promise<ChatMessage>;
   onDeleteMessage: (messageId: number) => Promise<void>;
   /** Toggle an emoji reaction. Omit to disable reactions entirely. */
@@ -84,6 +90,60 @@ type Row =
       showAvatar?: boolean;
     }
   | { kind: 'day'; date: string; key: string };
+
+/** Renders text with the matched tokens emphasised (literal substrings only). */
+function HighlightedText({ text, tokens, style }: {
+  text: string;
+  tokens: string[];
+  style?: any;
+}) {
+  const ranges = tokens.length ? highlightRanges(tokens, text) : [];
+  if (!ranges.length) return <Text style={style}>{text}</Text>;
+
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  ranges.forEach((range, i) => {
+    if (range.start > cursor) {
+      parts.push(<Text key={`p${i}`}>{text.slice(cursor, range.start)}</Text>);
+    }
+    parts.push(
+      <Text key={`h${i}`} style={styles.searchHighlight}>
+        {text.slice(range.start, range.end)}
+      </Text>
+    );
+    cursor = range.end;
+  });
+  if (cursor < text.length) parts.push(<Text key="tail">{text.slice(cursor)}</Text>);
+
+  return <Text style={style}>{parts}</Text>;
+}
+
+/**
+ * One non-pressable search-result row (V1 scope: tapping a result does
+ * nothing — no jump-to-context in the live chat).
+ */
+function SearchResultRow({ msg, title, isGroup, userId, queryTokens }: {
+  msg: ChatMessage;
+  title: string;
+  isGroup: boolean;
+  userId?: number;
+  queryTokens: string[];
+}) {
+  const isOwn = msg.sender_id === userId;
+  // DMs have no sender_name on the message — the other party is always
+  // whoever this screen's `title` names.
+  const senderName = isOwn ? t('community.you') : isGroup ? (msg.sender_name ?? '') : title;
+  return (
+    <View style={styles.searchResultRow}>
+      <View style={styles.searchResultHeader}>
+        <Text style={styles.searchResultSender}>{senderName}</Text>
+        <Text style={styles.searchResultDate}>{timeAgo(msg.created_at)}</Text>
+      </View>
+      <HighlightedText text={msg.content} tokens={queryTokens} style={styles.searchResultContent} />
+      {msg.beer_title ? <Text style={styles.searchResultBeer}>{msg.beer_title}</Text> : null}
+    </View>
+  );
+}
 
 function LoadingBubbles() {
   // Shimmer bubbles alternating sides, echoing a real conversation shape.
@@ -136,6 +196,22 @@ export default function ChatScreen({
   // Message ids with an in-flight reaction toggle: the poll merge must not
   // clobber their optimistic reactions with stale server state.
   const pendingReactionsRef = useRef<Set<number>>(new Set());
+
+  // In-chat message search — kept entirely separate from the live message
+  // state above: search results never touch `messages`, the live poll
+  // keeps running in the background (see loadLatest), and closing search
+  // returns to the chat exactly as it was.
+  const [isSearchMode, setIsSearchMode] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<ChatMessage[]>([]);
+  const [isSearchLoading, setIsSearchLoading] = useState(false);
+  const [isSearchLoadingMore, setIsSearchLoadingMore] = useState(false);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const searchNextPageRef = useRef(2);
+  const searchSeqRef = useRef(0);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queryTokens = useMemo(() => tokenize(searchQuery), [searchQuery]);
+  const showSearchResults = isSearchMode && searchQuery.trim().length > 0;
 
   useEffect(() => { messagesRef.current = messages; }, [messages]);
 
@@ -259,6 +335,74 @@ export default function ChatScreen({
       setIsLoadingMore(false);
     }
   }, [fetchMessages]);
+
+  // --- In-chat message search (separate state from the live list above) ---
+
+  const runSearch = useCallback(async (query: string) => {
+    const seq = ++searchSeqRef.current;
+    setIsSearchLoading(true);
+    try {
+      const data = await fetchMessages(1, query);
+      if (seq !== searchSeqRef.current) return; // stale response
+      setSearchResults(data.results);
+      searchNextPageRef.current = 2;
+      setSearchHasMore(!!data.next);
+    } catch {
+      if (seq === searchSeqRef.current) {
+        setSearchResults([]);
+        setSearchHasMore(false);
+      }
+    } finally {
+      if (seq === searchSeqRef.current) setIsSearchLoading(false);
+    }
+  }, [fetchMessages]);
+
+  const loadMoreSearchResults = useCallback(async () => {
+    if (!searchHasMore || isSearchLoadingMore) return;
+    const seq = searchSeqRef.current;
+    setIsSearchLoadingMore(true);
+    try {
+      const data = await fetchMessages(searchNextPageRef.current, searchQuery);
+      if (seq !== searchSeqRef.current) return; // query changed while loading
+      setSearchResults(prev => [...prev, ...data.results]);
+      searchNextPageRef.current += 1;
+      setSearchHasMore(!!data.next);
+    } catch {} finally {
+      if (seq === searchSeqRef.current) setIsSearchLoadingMore(false);
+    }
+  }, [fetchMessages, searchHasMore, isSearchLoadingMore, searchQuery]);
+
+  const handleSearchChange = useCallback((text: string) => {
+    setSearchQuery(text);
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    if (!text.trim()) {
+      // Invalidate any in-flight request and go back to the empty-query
+      // state (the live chat shows through again).
+      searchSeqRef.current += 1;
+      setSearchResults([]);
+      setSearchHasMore(false);
+      setIsSearchLoading(false);
+      return;
+    }
+    searchDebounceRef.current = setTimeout(() => runSearch(text), 300);
+  }, [runSearch]);
+
+  const openSearch = useCallback(() => setIsSearchMode(true), []);
+
+  const closeSearch = useCallback(() => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    searchSeqRef.current += 1; // invalidate any in-flight search request
+    setIsSearchMode(false);
+    setSearchQuery('');
+    setSearchResults([]);
+    setSearchHasMore(false);
+    setIsSearchLoading(false);
+  }, []);
+
+  // Clear any pending debounce timer on unmount.
+  useEffect(() => () => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+  }, []);
 
   const scrollToBottom = useCallback(() => {
     atBottomRef.current = true;
@@ -419,11 +563,77 @@ export default function ChatScreen({
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
       <ContentColumn maxWidth={CHAT_MAX_WIDTH}>
       <View style={styles.chatHeader}>
-        <Avatar name={title} size="sm" style={styles.headerAvatar} />
-        <Text style={styles.chatTitle} numberOfLines={1}>{title}</Text>
-        {headerAction}
+        {isSearchMode ? (
+          <>
+            <Pressable
+              onPress={closeSearch}
+              hitSlop={8}
+              style={({ pressed }) => [styles.headerIconBtn, pressed && { opacity: 0.6 }]}
+            >
+              <Ionicons name="arrow-back" size={22} color={colors.text} />
+            </Pressable>
+            <SearchBar
+              value={searchQuery}
+              onChangeText={handleSearchChange}
+              placeholder={t('community.searchMessagesPlaceholder')}
+              autoFocus
+              style={styles.headerSearchBar}
+            />
+          </>
+        ) : (
+          <>
+            <Avatar name={title} size="sm" style={styles.headerAvatar} />
+            <Text style={styles.chatTitle} numberOfLines={1}>{title}</Text>
+            <Pressable
+              onPress={openSearch}
+              hitSlop={8}
+              style={({ pressed }) => [styles.headerIconBtn, pressed && { opacity: 0.6 }]}
+            >
+              <Ionicons name="search" size={21} color={colors.primary} />
+            </Pressable>
+            {headerAction}
+          </>
+        )}
       </View>
 
+      {showSearchResults ? (
+        <View style={styles.listWrap}>
+          <FlatList
+            data={searchResults}
+            keyExtractor={(item) => `sr${item.id}`}
+            renderItem={({ item }) => (
+              <SearchResultRow
+                msg={item}
+                title={title}
+                isGroup={!!showSenderNames}
+                userId={user?.id}
+                queryTokens={queryTokens}
+              />
+            )}
+            ListEmptyComponent={
+              isSearchLoading ? null : (
+                <View style={[styles.center, { paddingTop: 40 }]}>
+                  <EmptyState
+                    icon="search"
+                    title={t('community.noSearchResultsTitle')}
+                    message={t('community.noSearchResultsText', { query: searchQuery })}
+                  />
+                </View>
+              )
+            }
+            onEndReached={loadMoreSearchResults}
+            onEndReachedThreshold={0.3}
+            ListFooterComponent={isSearchLoadingMore ? <ActivityIndicator color={colors.primary} style={{ padding: spacing.md }} /> : null}
+            contentContainerStyle={{ padding: spacing.md, flexGrow: 1 }}
+          />
+          {isSearchLoading && searchResults.length === 0 && (
+            <View style={[styles.center, styles.searchLoadingOverlay]}>
+              <ActivityIndicator color={colors.primary} />
+            </View>
+          )}
+        </View>
+      ) : (
+      <>
       <View style={styles.listWrap}>
         <FlatList
           ref={flatListRef}
@@ -494,6 +704,8 @@ export default function ChatScreen({
         maxLength={1000}
         placeholder={t('community.messagePlaceholder')}
       />
+      </>
+      )}
 
       <ReactionSheet
         visible={sheetMsg !== null}
@@ -538,6 +750,42 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     color: colors.text,
     flex: 1,
+  },
+  headerIconBtn: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerSearchBar: { flex: 1 },
+  searchLoadingOverlay: {
+    position: 'absolute',
+    top: 0, left: 0, right: 0, bottom: 0,
+  },
+  searchResultRow: {
+    backgroundColor: colors.surface,
+    borderRadius: borderRadius.lg,
+    padding: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  searchResultHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.xs,
+  },
+  searchResultSender: {
+    fontFamily: fonts.heading,
+    fontSize: 13,
+    letterSpacing: 0.3,
+    color: colors.text,
+  },
+  searchResultDate: { color: colors.textMuted, fontSize: 12 },
+  searchResultContent: { color: colors.text, fontSize: 14, lineHeight: 20 },
+  searchResultBeer: { color: colors.textMuted, fontSize: 12, marginTop: 4 },
+  searchHighlight: {
+    color: colors.primary,
+    backgroundColor: colors.primary + '1f',
   },
   unreadPill: {
     position: 'absolute',

@@ -13,7 +13,10 @@ export default function GroupChatScreen() {
   const { groupId, groupName } = useLocalSearchParams<{ groupId: string; groupName: string }>();
   const gId = parseInt(groupId || '0', 10);
 
-  const fetchMessages = useCallback((page: number) => getGroupMessages(gId, page), [gId]);
+  const fetchMessages = useCallback(
+    (page: number, search?: string) => getGroupMessages(gId, page, search),
+    [gId]
+  );
   const handleSend = useCallback((content: string) => sendGroupMessage(gId, { content }), [gId]);
   const handleDelete = useCallback((messageId: number) => deleteGroupMessage(gId, messageId), [gId]);
   const handleReact = useCallback(

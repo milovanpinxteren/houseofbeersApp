@@ -12,7 +12,10 @@ export default function ConversationScreen() {
   }>();
   const convId = parseInt(conversationId || '0', 10);
 
-  const fetchMessages = useCallback((page: number) => getMessages(convId, page), [convId]);
+  const fetchMessages = useCallback(
+    (page: number, search?: string) => getMessages(convId, page, search),
+    [convId]
+  );
   const handleSend = useCallback((content: string) => sendMessage(convId, { content }), [convId]);
   const handleDelete = useCallback((messageId: number) => deleteMessage(convId, messageId), [convId]);
   const handleReact = useCallback(

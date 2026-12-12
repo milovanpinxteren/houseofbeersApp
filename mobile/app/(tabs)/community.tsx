@@ -1,6 +1,6 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, Pressable, Image, TextInput,
+  View, Text, StyleSheet, FlatList, Pressable, Image, TextInput,
   RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -10,13 +10,14 @@ import { useLanguage } from '../../src/context/LanguageContext';
 import { useAuth } from '../../src/context/AuthContext';
 import { t } from '../../src/i18n';
 import { colors, spacing, borderRadius, fonts, type } from '../../src/theme/colors';
-import { Card, ContentColumn, EmptyState, SkeletonCard, Badge, Button, useToast } from '../../src/components/ui';
+import { Card, ContentColumn, EmptyState, SearchBar, SkeletonCard, Badge, Button, useToast } from '../../src/components/ui';
 import {
   getFeed, toggleLike, deletePost, editPost, getGroups, getChats,
   getSuggestions, toggleSuggestionVote, deleteSuggestion,
   Post, Group, ChatItem, Suggestion,
 } from '../../src/api/community';
 import { timeAgo } from '../../src/utils/timeAgo';
+import { normalize, tokenize, fuzzyScore } from '../../src/utils/fuzzySearch';
 import { Avatar } from '../../src/components/chat';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -25,6 +26,18 @@ const STATUS_COLORS: Record<string, string> = {
   done: colors.success,
   declined: colors.textMuted,
 };
+
+/** Fuzzy-filters an already-loaded list client-side; best match first. */
+function fuzzyFilter<T>(items: T[], tokens: string[], toHaystack: (item: T) => string): T[] {
+  if (tokens.length === 0) return items;
+  const scored: { item: T; score: number }[] = [];
+  for (const item of items) {
+    const score = fuzzyScore(tokens, normalize(toHaystack(item)));
+    if (score !== null) scored.push({ item, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((s) => s.item);
+}
 
 function LoadingList() {
   return (
@@ -187,26 +200,40 @@ function FeedTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  // Read inside loadFeed via ref rather than a useCallback dependency, so a
+  // focus-triggered reload (see useFocusEffect below) re-sends whatever the
+  // user already typed without also re-firing on every keystroke.
+  const searchQueryRef = useRef('');
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seqRef = useRef(0);
   const { showToast } = useToast();
 
-  const loadFeed = useCallback(async () => {
+  useEffect(() => { searchQueryRef.current = searchQuery; }, [searchQuery]);
+
+  const loadFeed = useCallback(async (search?: string) => {
+    const effectiveSearch = search !== undefined ? search : searchQueryRef.current;
+    const seq = ++seqRef.current;
     try {
-      const data = await getFeed();
+      const data = await getFeed(undefined, effectiveSearch);
+      if (seq !== seqRef.current) return; // stale response, a newer request is in flight
       setPosts(data.results);
       setNextCursor(data.next);
     } catch {
-      showToast(t('community.loadError'), 'error');
+      if (seq === seqRef.current) showToast(t('community.loadError'), 'error');
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (seq === seqRef.current) { setIsLoading(false); setIsRefreshing(false); }
     }
   }, [showToast]);
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return;
+    const seq = seqRef.current;
     setLoadingMore(true);
     try {
+      // The cursor already carries the active search param forward.
       const data = await getFeed(nextCursor);
+      if (seq !== seqRef.current) return; // search changed while loading
       setPosts(prev => [...prev, ...data.results]);
       setNextCursor(data.next);
     } catch {} finally { setLoadingMore(false); }
@@ -215,6 +242,26 @@ function FeedTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
   useFocusEffect(
     useCallback(() => { loadFeed(); }, [loadFeed])
   );
+
+  // Clear any pending debounce timer on unmount
+  useEffect(() => () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+  }, []);
+
+  const handleSearchChange = (text: string) => {
+    setSearchQuery(text);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      setIsLoading(true);
+      loadFeed(text);
+    }, 300);
+  };
+
+  const handleClearSearch = () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setSearchQuery('');
+    loadFeed('');
+  };
 
   const handleLike = useCallback(async (postId: number) => {
     try {
@@ -252,39 +299,58 @@ function FeedTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
     }
   }, [showToast]);
 
-  if (isLoading) return <LoadingList />;
+  const isSearching = searchQuery.trim().length > 0;
 
   return (
     <View style={{ flex: 1 }}>
-      <FlatList
-        data={posts}
-        keyExtractor={(item) => item.id.toString()}
-        renderItem={({ item }) => (
-          <PostCard post={item} userId={userId} isStaff={isStaff} onLike={handleLike}
-            onDelete={handleDelete} onEdit={handleEdit}
-            onComment={(id) => router.push(`/(tabs)/(community)/post-comments?postId=${id}`)} />
-        )}
-        ListEmptyComponent={
-          <EmptyState
-            icon="chatbubbles-outline"
-            title={t('community.emptyFeedTitle')}
-            message={t('community.emptyFeedHint')}
-            actionLabel={t('community.newPost')}
-            onAction={() => router.push('/(tabs)/(community)/new-post')}
-          />
-        }
-        refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => { setIsRefreshing(true); loadFeed(); }} tintColor={colors.primary} />}
-        onEndReached={loadMore}
-        onEndReachedThreshold={0.5}
-        ListFooterComponent={loadingMore ? <ActivityIndicator color={colors.primary} style={{ padding: spacing.md }} /> : null}
-        contentContainerStyle={posts.length === 0 ? styles.emptyListContent : styles.listContent}
+      <SearchBar
+        value={searchQuery}
+        onChangeText={handleSearchChange}
+        onClear={handleClearSearch}
+        placeholder={t('community.searchPlaceholder')}
+        style={styles.searchBar}
       />
-      <Pressable
-        style={({ pressed }) => [styles.fab, pressed && { opacity: 0.85, transform: [{ scale: 0.96 }] }]}
-        onPress={() => router.push('/(tabs)/(community)/new-post')}
-      >
-        <Ionicons name="add" size={28} color={colors.background} />
-      </Pressable>
+      {isLoading ? <LoadingList /> : (
+        <>
+          <FlatList
+            data={posts}
+            keyExtractor={(item) => item.id.toString()}
+            renderItem={({ item }) => (
+              <PostCard post={item} userId={userId} isStaff={isStaff} onLike={handleLike}
+                onDelete={handleDelete} onEdit={handleEdit}
+                onComment={(id) => router.push(`/(tabs)/(community)/post-comments?postId=${id}`)} />
+            )}
+            ListEmptyComponent={
+              isSearching ? (
+                <EmptyState
+                  icon="search"
+                  title={t('community.noSearchResultsTitle')}
+                  message={t('community.noSearchResultsText', { query: searchQuery })}
+                />
+              ) : (
+                <EmptyState
+                  icon="chatbubbles-outline"
+                  title={t('community.emptyFeedTitle')}
+                  message={t('community.emptyFeedHint')}
+                  actionLabel={t('community.newPost')}
+                  onAction={() => router.push('/(tabs)/(community)/new-post')}
+                />
+              )
+            }
+            refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => { setIsRefreshing(true); loadFeed(); }} tintColor={colors.primary} />}
+            onEndReached={loadMore}
+            onEndReachedThreshold={0.5}
+            ListFooterComponent={loadingMore ? <ActivityIndicator color={colors.primary} style={{ padding: spacing.md }} /> : null}
+            contentContainerStyle={posts.length === 0 ? styles.emptyListContent : styles.listContent}
+          />
+          <Pressable
+            style={({ pressed }) => [styles.fab, pressed && { opacity: 0.85, transform: [{ scale: 0.96 }] }]}
+            onPress={() => router.push('/(tabs)/(community)/new-post')}
+          >
+            <Ionicons name="add" size={28} color={colors.background} />
+          </Pressable>
+        </>
+      )}
     </View>
   );
 }
@@ -296,6 +362,7 @@ function GroupsTab() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const { showToast } = useToast();
 
   const load = useCallback(async () => {
@@ -308,56 +375,81 @@ function GroupsTab() {
     useCallback(() => { load(); }, [load])
   );
 
+  // Small, fully-loaded list — filter client-side with the same fuzzy
+  // engine the orders screen uses, rather than round-tripping to the server.
+  const queryTokens = useMemo(() => tokenize(searchQuery), [searchQuery]);
+  const filteredGroups = useMemo(
+    () => fuzzyFilter(groups, queryTokens, (g) => `${g.name} ${g.description}`),
+    [groups, queryTokens]
+  );
+  const isSearching = queryTokens.length > 0;
+
   if (isLoading) return <LoadingList />;
 
   return (
-    <FlatList
-      data={groups}
-      keyExtractor={(item) => item.id.toString()}
-      ListHeaderComponent={
-        <Card
-          style={styles.browseBtn}
-          onPress={() => router.push('/(tabs)/(community)/browse-groups')}
-        >
-          <View style={styles.browseBtnInner}>
-            <View style={styles.browseIconWrap}>
-              <Ionicons name="compass-outline" size={20} color={colors.primary} />
+    <View style={{ flex: 1 }}>
+      <SearchBar
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        placeholder={t('community.searchPlaceholder')}
+        style={styles.searchBar}
+      />
+      <FlatList
+        data={filteredGroups}
+        keyExtractor={(item) => item.id.toString()}
+        ListHeaderComponent={
+          <Card
+            style={styles.browseBtn}
+            onPress={() => router.push('/(tabs)/(community)/browse-groups')}
+          >
+            <View style={styles.browseBtnInner}>
+              <View style={styles.browseIconWrap}>
+                <Ionicons name="compass-outline" size={20} color={colors.primary} />
+              </View>
+              <Text style={styles.browseBtnText}>{t('community.browseGroups')}</Text>
+              <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
             </View>
-            <Text style={styles.browseBtnText}>{t('community.browseGroups')}</Text>
-            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-          </View>
-        </Card>
-      }
-      renderItem={({ item }) => (
-        <Card
-          style={styles.chatRow}
-          onPress={() => router.push(`/(tabs)/(community)/group-chat?groupId=${item.id}&groupName=${encodeURIComponent(item.name)}`)}
-        >
-          <View style={styles.chatRowInner}>
-            <View style={styles.avatarGroup}>
-              <Ionicons name="people" size={22} color={colors.primary} />
+          </Card>
+        }
+        renderItem={({ item }) => (
+          <Card
+            style={styles.chatRow}
+            onPress={() => router.push(`/(tabs)/(community)/group-chat?groupId=${item.id}&groupName=${encodeURIComponent(item.name)}`)}
+          >
+            <View style={styles.chatRowInner}>
+              <View style={styles.avatarGroup}>
+                <Ionicons name="people" size={22} color={colors.primary} />
+              </View>
+              <View style={styles.chatInfo}>
+                <Text style={styles.chatName}>{item.name}</Text>
+                {item.description ? <Text style={styles.chatPreview} numberOfLines={1}>{item.description}</Text> : null}
+                <Text style={styles.chatMeta}>{t('community.groupMembersCount', { count: item.member_count })}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
             </View>
-            <View style={styles.chatInfo}>
-              <Text style={styles.chatName}>{item.name}</Text>
-              {item.description ? <Text style={styles.chatPreview} numberOfLines={1}>{item.description}</Text> : null}
-              <Text style={styles.chatMeta}>{t('community.groupMembersCount', { count: item.member_count })}</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-          </View>
-        </Card>
-      )}
-      ListEmptyComponent={
-        <EmptyState
-          icon="people-outline"
-          title={t('community.noGroups')}
-          message={t('community.noGroupsHint')}
-          actionLabel={t('community.browseGroups')}
-          onAction={() => router.push('/(tabs)/(community)/browse-groups')}
-        />
-      }
-      refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => { setIsRefreshing(true); load(); }} tintColor={colors.primary} />}
-      contentContainerStyle={groups.length === 0 ? styles.emptyListWithHeader : styles.listContent}
-    />
+          </Card>
+        )}
+        ListEmptyComponent={
+          isSearching ? (
+            <EmptyState
+              icon="search"
+              title={t('community.noSearchResultsTitle')}
+              message={t('community.noSearchResultsText', { query: searchQuery })}
+            />
+          ) : (
+            <EmptyState
+              icon="people-outline"
+              title={t('community.noGroups')}
+              message={t('community.noGroupsHint')}
+              actionLabel={t('community.browseGroups')}
+              onAction={() => router.push('/(tabs)/(community)/browse-groups')}
+            />
+          )
+        }
+        refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => { setIsRefreshing(true); load(); }} tintColor={colors.primary} />}
+        contentContainerStyle={filteredGroups.length === 0 ? styles.emptyListWithHeader : styles.listContent}
+      />
+    </View>
   );
 }
 
@@ -381,9 +473,12 @@ function ChatsTab({ userId }: { userId: number }) {
     useCallback(() => { load(); }, [load])
   );
 
-  const filteredChats = searchQuery
-    ? chats.filter(c => c.name.toLowerCase().includes(searchQuery.toLowerCase()))
-    : chats;
+  const queryTokens = useMemo(() => tokenize(searchQuery), [searchQuery]);
+  const filteredChats = useMemo(
+    () => fuzzyFilter(chats, queryTokens, (c) => c.name),
+    [chats, queryTokens]
+  );
+  const isSearching = queryTokens.length > 0;
 
   const handleTap = (chat: ChatItem) => {
     if (chat.type === 'dm') {
@@ -397,21 +492,12 @@ function ChatsTab({ userId }: { userId: number }) {
 
   return (
     <View style={{ flex: 1 }}>
-      <View style={styles.searchBar}>
-        <Ionicons name="search" size={18} color={colors.textMuted} />
-        <TextInput
-          style={styles.searchInput}
-          placeholder={t('community.searchPlaceholder')}
-          placeholderTextColor={colors.textMuted}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-        />
-        {searchQuery ? (
-          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <Ionicons name="close-circle" size={18} color={colors.textMuted} />
-          </TouchableOpacity>
-        ) : null}
-      </View>
+      <SearchBar
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        placeholder={t('community.searchPlaceholder')}
+        style={styles.searchBar}
+      />
       <FlatList
         data={filteredChats}
         keyExtractor={(item) => `${item.type}-${item.id}`}
@@ -459,13 +545,21 @@ function ChatsTab({ userId }: { userId: number }) {
           );
         }}
         ListEmptyComponent={
-          <EmptyState
-            icon="chatbubbles-outline"
-            title={t('community.noChats')}
-            message={t('community.noChatsHint')}
-            actionLabel={t('community.members')}
-            onAction={() => router.push('/(tabs)/(community)/members')}
-          />
+          isSearching ? (
+            <EmptyState
+              icon="search"
+              title={t('community.noSearchResultsTitle')}
+              message={t('community.noSearchResultsText', { query: searchQuery })}
+            />
+          ) : (
+            <EmptyState
+              icon="chatbubbles-outline"
+              title={t('community.noChats')}
+              message={t('community.noChatsHint')}
+              actionLabel={t('community.members')}
+              onAction={() => router.push('/(tabs)/(community)/members')}
+            />
+          )
         }
         refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => { setIsRefreshing(true); load(); }} tintColor={colors.primary} />}
         contentContainerStyle={filteredChats.length === 0 ? styles.emptyListContent : styles.listContent}
@@ -490,26 +584,38 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
   const [sortBy, setSortBy] = useState<'top' | 'new'>('top');
   const [nextPage, setNextPage] = useState<number | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  // See FeedTab: read via ref inside load() so a focus-triggered reload
+  // re-sends the active query without re-firing on every keystroke.
+  const searchQueryRef = useRef('');
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seqRef = useRef(0);
   const { showToast } = useToast();
 
-  const load = useCallback(async () => {
+  useEffect(() => { searchQueryRef.current = searchQuery; }, [searchQuery]);
+
+  const load = useCallback(async (search?: string) => {
+    const effectiveSearch = search !== undefined ? search : searchQueryRef.current;
+    const seq = ++seqRef.current;
     try {
-      const data = await getSuggestions(1, sortBy);
+      const data = await getSuggestions(1, sortBy, effectiveSearch);
+      if (seq !== seqRef.current) return; // stale response, a newer request is in flight
       setSuggestions(data.results);
       setNextPage(data.next ? 2 : null);
     } catch {
-      showToast(t('community.loadError'), 'error');
+      if (seq === seqRef.current) showToast(t('community.loadError'), 'error');
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (seq === seqRef.current) { setIsLoading(false); setIsRefreshing(false); }
     }
   }, [sortBy, showToast]);
 
   const loadMore = useCallback(async () => {
     if (!nextPage || loadingMore) return;
+    const seq = seqRef.current;
     setLoadingMore(true);
     try {
-      const data = await getSuggestions(nextPage, sortBy);
+      const data = await getSuggestions(nextPage, sortBy, searchQueryRef.current);
+      if (seq !== seqRef.current) return; // search changed while loading
       setSuggestions(prev => [...prev, ...data.results]);
       setNextPage(data.next ? nextPage + 1 : null);
     } catch {} finally { setLoadingMore(false); }
@@ -518,6 +624,26 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
   useFocusEffect(
     useCallback(() => { load(); }, [load])
   );
+
+  // Clear any pending debounce timer on unmount
+  useEffect(() => () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+  }, []);
+
+  const handleSearchChange = (text: string) => {
+    setSearchQuery(text);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      setIsLoading(true);
+      load(text);
+    }, 300);
+  };
+
+  const handleClearSearch = () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setSearchQuery('');
+    load('');
+  };
 
   const handleVote = useCallback(async (id: number) => {
     try {
@@ -546,11 +672,18 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
   }, [showToast]);
 
   const statusLabel = (s: string) => t(`community.status${s.charAt(0).toUpperCase() + s.slice(1)}`);
-
-  if (isLoading) return <LoadingList />;
+  const isSearching = searchQuery.trim().length > 0;
 
   return (
     <View style={{ flex: 1 }}>
+      <SearchBar
+        value={searchQuery}
+        onChangeText={handleSearchChange}
+        onClear={handleClearSearch}
+        placeholder={t('community.searchPlaceholder')}
+        style={styles.searchBar}
+      />
+
       {/* Sort toggle */}
       <View style={styles.sortBar}>
         {(['top', 'new'] as const).map(key => (
@@ -577,6 +710,8 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
         ))}
       </View>
 
+      {isLoading ? <LoadingList /> : (
+      <>
       <FlatList
         data={suggestions}
         keyExtractor={(item) => item.id.toString()}
@@ -649,13 +784,21 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
           );
         }}
         ListEmptyComponent={
-          <EmptyState
-            icon="bulb-outline"
-            title={t('community.noSuggestions')}
-            message={t('community.noSuggestionsHint')}
-            actionLabel={t('community.newSuggestion')}
-            onAction={() => router.push('/(tabs)/(community)/new-suggestion')}
-          />
+          isSearching ? (
+            <EmptyState
+              icon="search"
+              title={t('community.noSearchResultsTitle')}
+              message={t('community.noSearchResultsText', { query: searchQuery })}
+            />
+          ) : (
+            <EmptyState
+              icon="bulb-outline"
+              title={t('community.noSuggestions')}
+              message={t('community.noSuggestionsHint')}
+              actionLabel={t('community.newSuggestion')}
+              onAction={() => router.push('/(tabs)/(community)/new-suggestion')}
+            />
+          )
         }
         refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => { setIsRefreshing(true); load(); }} tintColor={colors.primary} />}
         onEndReached={loadMore}
@@ -669,6 +812,8 @@ function ForumTab({ userId, isStaff }: { userId: number; isStaff: boolean }) {
       >
         <Ionicons name="add" size={28} color={colors.background} />
       </Pressable>
+      </>
+      )}
     </View>
   );
 }
@@ -868,17 +1013,9 @@ const styles = StyleSheet.create({
 
   // Search
   searchBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surfaceLow,
     marginHorizontal: spacing.md,
     marginTop: spacing.sm,
-    borderRadius: borderRadius.md,
-    paddingHorizontal: spacing.md,
-    gap: spacing.sm,
-    minHeight: 44,
   },
-  searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },
 
   // Forum / Suggestions
   sortBar: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
