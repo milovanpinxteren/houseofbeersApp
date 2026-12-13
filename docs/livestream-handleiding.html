@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<title>Livestream-avond: handleiding</title>
+<style>
+
+  * { box-sizing: border-box; }
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+    color: #1a1a1a;
+    background: #ffffff;
+    margin: 0;
+    padding: 18px 22px;
+    max-width: 780px;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  h1 {
+    font-size: 19px;
+    margin: 0 0 10px;
+    border-bottom: 3px solid #1a1a1a;
+    padding-bottom: 6px;
+    page-break-after: avoid;
+  }
+  h2 {
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin: 22px 0 8px;
+    padding-bottom: 5px;
+    border-bottom: 2px solid #1a1a1a;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-size: 12.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin: 14px 0 6px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid #ccc;
+    page-break-after: avoid;
+  }
+  p { margin: 0 0 8px; }
+  ul, ol { margin: 0 0 8px; padding-left: 22px; }
+  li { margin-bottom: 4px; }
+  li > p:last-child { margin-bottom: 0; }
+  li ul, li ol { margin-top: 4px; }
+  hr { border: none; border-top: 1px solid #ccc; margin: 16px 0; }
+  code {
+    background: #eee;
+    padding: 0 3px;
+    border-radius: 3px;
+    font-size: 11px;
+    word-break: break-word;
+  }
+  strong { font-weight: 700; }
+  em { font-style: italic; }
+  .tablewrap { overflow-x: auto; margin: 0 0 10px; }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 11.5px;
+  }
+  th, td {
+    border: 1.5px solid #1a1a1a;
+    padding: 6px 8px;
+    text-align: left;
+    vertical-align: top;
+    word-break: break-word;
+  }
+  th { background: #eee; }
+  tr { page-break-inside: avoid; }
+  table, ul, ol, .block { page-break-inside: avoid; }
+  .pad {
+    font-size: 10px;
+    color: #777;
+    margin-top: 18px;
+    text-align: center;
+  }
+
+  @media print {
+    @page { size: A4; margin: 14mm; }
+    body { padding: 0; max-width: none; }
+  }
+
+  @media (prefers-color-scheme: dark) {
+    body { background: #111; color: #eee; }
+    h1 { border-color: #eee; }
+    h2 { border-color: #eee; }
+    h3 { border-color: #444; }
+    code { background: #333; color: #eee; }
+    th { background: #333; }
+    th, td { border-color: #eee; }
+    hr { border-top-color: #444; }
+  }
+
+</style>
+</head>
+<body>
+<h1>Livestream-avond draaien: handleiding voor de regie-pagina</h1>
+<p>Deze handleiding is voor degene die een livestream-avond alleen draait: loterijen trekken, een veiling leiden en achteraf de prijzen afhandelen. Alles gebeurt via de Django admin op <code>https://appadmin.houseofbeers.nl/admin/</code>.</p>
+<p><strong>Belangrijk om te weten voordat je begint:</strong> de admin-interface zelf (knoppen als "Add event", "Save", kolomkoppen, dropdown-opties) staat in het Engels. Alleen de regie-pagina zelf, de hulpteksten onder de invoervelden en de fieldset-koppen (Basis, Status, Loting, Intern) zijn in het Nederlands vertaald. Deze handleiding is in het Nederlands geschreven, maar benoemt steeds het exacte Engelse schermlabel zodat je weet waar je op moet klikken.</p>
+<p>De regie-pagina (<code>/admin/events/event/&lt;id&gt;/regie/</code>) is sinds de laatste update de enige plek waar je tijdens de avond iets doet: event live zetten, loterijen trekken, veiling draaien, leden uitsluiten en prijzen afhandelen. Je komt er via de knop <strong>Regie</strong> op de Events-lijst in de admin.</p>
+<hr>
+<h2>Toegang voor een vervangende operator</h2>
+<p>Draait iemand anders de avond (bijvoorbeeld omdat je er zelf niet bent), dan heeft die persoon een admin-account nodig met <strong>Staff status</strong> aan. De regie-pagina zelf controleert niets meer dan dat; elke knop erop controleert wel een eigen rechtenvinkje. Geef daarom geen superuser, maar een groep.</p>
+<p><strong>Maak de groep eenmalig aan:</strong> Admin → <strong>Authentication and Authorization</strong> → <strong>Groups</strong> → <strong>Add group</strong>, naam <code>Livestream-operator</code>, en zet precies deze rechten in <strong>Chosen permissions</strong>:</p>
+<div class="tablewrap"><table>
+<thead><tr><th>Zoek in de lijst op</th><th>Vink aan</th><th>Waarvoor nodig</th></tr></thead>
+<tbody>
+<tr><td><code>events | event</code></td><td>Can view event, Can change event</td><td><strong>Zet live</strong>, <strong>Beëindig</strong>, leden uitsluiten</td></tr>
+<tr><td><code>events | raffle</code></td><td>Can view, <strong>Can add</strong>, Can change raffle</td><td>Loterij aanmaken op regie, trekken, beleid, winnaars afhandelen</td></tr>
+<tr><td><code>events | auction item</code></td><td>Can view, Can change auction item</td><td>Veilingitem activeren en sluiten, afhandeling, factuur</td></tr>
+</tbody>
+</table></div>
+<p><code>Can add raffle</code> is echt nodig: zonder dat recht kan de operator tijdens de avond geen loterij meer bijmaken op de regie-pagina.</p>
+<p><strong>Geef de persoon toegang:</strong> Admin → <strong>Users</strong> → de gebruiker → <strong>Staff status</strong> aanvinken, en onder <strong>Groups</strong> de groep <code>Livestream-operator</code> toevoegen. Zet <strong>Superuser status</strong> uit.</p>
+<p>Wat <em>niet</em> nodig is: rechten op loyalty, users of orders. Een puntenprijs wordt uitgekeerd door de trekking zelf, dus <code>events | raffle: change</code> dekt dat al.</p>
+<h3>Twee dingen om te weten voordat je dit uitdeelt</h3>
+<ol>
+<li><p><strong>Staff status alleen geeft al toegang tot de Puntentool, de Campagne Studio en het analytics-dashboard.</strong> Die drie controleren bewust alléén of iemand staff is en negeren de rechtenvinkjes. Je kunt ze dus niet met permissies dichtzetten: een vervangende operator kan ook handmatig punten toekennen en campagnes starten. Spreek dat af, of laat het als code-wijziging oppakken (de gates zitten in <code>loyalty/admin.py</code>, <code>analytics/admin.py</code> en <code>loyalty/points_tool_views.py</code>).</p>
+</li>
+<li><p><strong>De knop "Verstuur factuur" in Afhandeling stuurt een echte e-mail naar de klant.</strong> Die zit in dezelfde rechten als de rest van de afhandeling, dus de operator kan hem indrukken. Benoem dat expliciet als iemand voor het eerst een avond draait.</p>
+</li>
+</ol>
+<p><strong>Na de avond:</strong> haal <strong>Staff status</strong> weer weg als het een eenmalige vervanging was. De groep mag blijven staan voor de volgende keer.</p>
+<hr>
+<h2>Voorbereiding (dagen vooraf)</h2>
+<ol>
+<li><p>Ga naar <strong>Admin</strong> → <strong>Events</strong> → <strong>Events</strong> en klik rechtsboven op <strong>Add event</strong>.</p>
+</li>
+<li><p>Het formulier heeft vier secties (fieldsets):</p>
+<ul>
+<li><p><strong>Basis</strong>: Title, Description, Event type, Scheduled at, Youtube url, Image url.</p>
+<ul>
+<li><p><strong>Event type</strong> is een Engelse dropdown: Livestream, Auction, Tasting, Release Review, Sale. Dit bepaalt alleen hoe de kaart in de app getoond wordt, niet wat je op de regie-pagina kunt doen: loterijen en veiling werken altijd, ongeacht het gekozen type.</p>
+</li>
+<li><p><strong>Scheduled at</strong> is puur informatief voor de app-kaart. Het event gaat niet automatisch live op dat tijdstip, dat doe je straks zelf met een knop.</p>
+</li>
+</ul>
+</li>
+<li><p><strong>Status</strong>: laat dit op <strong>Scheduled</strong> staan. De hulptekst onder dit veld zegt het met zoveel woorden: normaal wissel je status via de knoppen op de regie-pagina, niet hier.</p>
+</li>
+<li><p><strong>Loting</strong>: hier staat <strong>Exclude past winners</strong> (aangevinkt = standaard, iemand die al eens gewonnen heeft in dit event kan niet nog eens winnen) en <strong>Excluded users</strong> (leden die nooit kunnen winnen, bijvoorbeeld de presentator zelf, maar die wel als kijker meetellen).</p>
+</li>
+<li><p><strong>Intern</strong>: technische velden, nooit aanraken.</p>
+</li>
+</ul>
+</li>
+<li><p>Voeg daarna loterijen en veilingitems toe. Dat kan nu op twee plekken:</p>
+<ul>
+<li><p><strong>Inline op dit formulier</strong>, onder <strong>Raffles</strong> en <strong>Auction items</strong> ("Add another Raffle" / "Add another Auction item"). Handig als je alles in één keer wilt invoeren voordat de avond begint.</p>
+</li>
+<li><p><strong>Op de regie-pagina zelf</strong>, via "+ Nieuwe loterij" of "+ Nieuw veilingitem". Handig als je tijdens de avond nog iets wilt toevoegen.</p>
+</li>
+</ul>
+</li>
+<li><p>Bij een loterij vul je in: <strong>Prize name</strong>, <strong>Num winners</strong>, <strong>Winner policy</strong>, <strong>Points award</strong> en <strong>Fulfillment type</strong>, plus eventueel <strong>Winner price</strong>. Let op de koppeling tussen deze drie velden, de admin blokkeert een foute combinatie bij het opslaan:</p>
+<ul>
+<li><p><strong>Fulfillment type = "Loyalty points"</strong> vereist een <strong>Points award</strong> groter dan 0.</p>
+<ul>
+<li><p><strong>Fulfillment type = "Shopify product on order"</strong> vereist een</p>
+</li>
+</ul>
+<p>ingevulde <strong>Winner price</strong> (0 mag, voor een gratis prijs, maar leeg laten mag niet).</p>
+</li>
+<li><p><strong>Fulfillment type = "Manual (WhatsApp/pickup)"</strong> gebruikt geen van beide velden: laat Points award op 0 en Winner price leeg.</p>
+</li>
+<li><p>Deze drie opties ("Manual (WhatsApp/pickup)", "Shopify product on order", "Loyalty points") staan zelf ook in het Engels in de dropdown.</p>
+</li>
+</ul>
+</li>
+<li><p>Bij een veilingitem vul je in: Title, Brewery, Size, Image url, Starting price en Min increment (de minimale verhoging per nieuw bod, in euro's).</p>
+</li>
+<li><p>Veilingitems kunnen ook van buitenaf binnenkomen: het WhatsApp-systeem kan een item rechtstreeks naar een geplande of live event pushen via de knop "Push naar app" bij een beer-announcement. Zo'n item komt gewoon in de lijst op de regie-pagina terecht, je hoeft het niet zelf aan te maken.</p>
+</li>
+<li><p>Klik op <strong>Save</strong>.</p>
+</li>
+</ol>
+<p>Checklist een paar dagen vooraf:</p>
+<ul>
+<li><p>Event aangemaakt, met het juiste Event type en Scheduled at.</p>
+</li>
+<li><p>YouTube-URL ingevuld (als er een livestream aan vast hangt).</p>
+</li>
+<li><p>Alle loterijen toegevoegd, met Fulfillment type en Points award/Winner price goed op elkaar afgestemd.</p>
+</li>
+<li><p>Alle veilingitems toegevoegd, met een Starting price.</p>
+</li>
+<li><p>Leden die niet mogen winnen (presentator, personeel) staan in Excluded users of worden op de avond zelf via de regie-pagina uitgesloten.</p>
+</li>
+</ul>
+<hr>
+<h2>Vlak voor de stream</h2>
+<ol>
+<li><p>Start eerst je YouTube-livestream (via YouTube Studio of je streamsoftware). Het systeem embed alleen de video, het start niets voor je.</p>
+</li>
+<li><p>Ga naar de Events-lijst in de admin en klik op <strong>Regie</strong> naast je event. Je komt op <code>/admin/events/event/&lt;id&gt;/regie/</code>.</p>
+</li>
+<li><p>Boven aan de regie-pagina zie je nu een knop <strong>Zet live</strong> (in het Nederlands, want dit stukje interface is het custom regie-sjabloon). Klik erop en bevestig het popup-vraagje.</p>
+</li>
+<li><p>De status rechts van de titel verandert. Let op: deze status zelf toont het Engelse woord <strong>Scheduled</strong>, <strong>Live</strong> of <strong>Ended</strong>, ook al staat de rest van de pagina in het Nederlands. Zie je "Live" staan, dan is het event zichtbaar in de app en kunnen leden "Join Live" tikken.</p>
+</li>
+<li><p>Check meteen de teller <strong>Kijkers nu</strong> rechts boven de tabel. Als die na een paar minuten nog op 0 staat terwijl er wel mensen in de app zouden moeten zitten, is er iets mis met de polling, niet met je configuratie.</p>
+</li>
+<li><p>Loop nog even de lijst met loterijen en veilingitems langs: staan de prijsnamen en startbedragen goed, is niemand die niet mag winnen per ongeluk nog niet uitgesloten.</p>
+</li>
+</ol>
+<hr>
+<h2>Tijdens de stream</h2>
+<h3>Loterij draaien</h3>
+<p>De tabel boven op de regie-pagina toont per loterij: Prijs, Winnaars (aantal), Punten, Winnaar-beleid en Resultaat.</p>
+<ol>
+<li><p><strong>Kondig de trekking ongeveer een minuut vooraf aan</strong> op de stream. Alleen kijkers die in de afgelopen 90 seconden hebben gepolld (app open, scherm aan) tellen mee. Een telefoon die op slot gaat, stopt met pollen, dus wie net z'n scherm doofde doet na 90 seconden niet meer mee. De teller <strong>trekbaar</strong> naast Kijkers nu laat precies zien hoeveel mensen op dit moment meedoen.</p>
+</li>
+<li><p>Kies, als de loterij meer dan 1 winnaar heeft, tussen <strong>Trek 1</strong> (één winnaar uit deze loterij) en <strong>Trek alle (N)</strong> (alle resterende plekken in één keer). Heeft de loterij maar 1 winnaar, dan zie je alleen <strong>Trek nu</strong>.</p>
+</li>
+<li><p>Je krijgt een bevestigingspopup met de naam van de prijs. Bevestigen start de trekking, de knop wordt daarna even uitgeschakeld zodat een dubbelklik niet per ongeluk twee keer trekt.</p>
+</li>
+<li><p>De winnaar(s) komen in de kolom <strong>Winnaars</strong> te staan met een trofee-icoon. Bij een loterij met Fulfillment type "Loyalty points" worden de punten op dat moment al automatisch bijgeschreven, je hoeft daar verder niets voor te doen.</p>
+</li>
+<li><p>Je kunt het <strong>Winnaar-beleid</strong> van een loterij nog aanpassen zolang die op "Pending" staat, via de dropdown in die kolom. De keuzes heten (in het Engels) <strong>Event default</strong>, <strong>Exclude past winners</strong> en <strong>Everyone can win</strong>.</p>
+</li>
+</ol>
+<h3>Veiling draaien</h3>
+<p>De tweede tabel ("Veiling") toont per item: Item, Startbod, Huidig bod en Status. Er kan maar één item tegelijk actief zijn.</p>
+<ol>
+<li><p>Klik op <strong>Activeer</strong> bij het item dat nu aan de beurt is. Een eventueel ander actief item valt automatisch terug naar "Pending".</p>
+</li>
+<li><p>Leden bieden zelf in de app, in hele euro's, minimaal het startbod of het huidige bod plus de minimumverhoging. Je hoeft zelf geen bod te noteren, de pagina pollt elke 10 seconden en toont het huidige hoogste bod en de bieder live naast het item.</p>
+</li>
+<li><p>Als je klaar bent met bieden, klik op <strong>Sluit veiling</strong>. Dit maakt automatisch de hoogste bieder winnaar, zet de status op "Sold" en stuurt die winnaar een melding in de app. Je kiest zelf niets, de knop doet het op basis van het hoogste bod.</p>
+</li>
+<li><p>Is er geen enkel bod binnengekomen, dan zet "Sluit veiling" het item terug naar "Pending" met een waarschuwing. Je kunt het later opnieuw activeren.</p>
+</li>
+<li><p>Herhaal voor het volgende item.</p>
+</li>
+</ol>
+<p>Je kunt tijdens de avond ook nog nieuwe loterijen of veilingitems toevoegen via de formulieren onderaan elke tabel ("+ Nieuwe loterij" / "+ Nieuw veilingitem"), ze verschijnen direct in de lijst.</p>
+<h3>Leden uitsluiten tijdens de avond</h3>
+<p>Onder <strong>Uitgesloten van loting</strong> kun je op naam of e-mailadres zoeken en een lid direct uitsluiten. Getypte tekst van 2 of meer tekens geeft een lijst met klikbare namen (met gemaskeerd e-mailadres, zoals <code>j***@example.com</code>), zodat je niet op een volledig e-mailadres hoeft te gokken. Uitgesloten leden tellen nog wel mee als kijker, maar komen niet meer in het namenrad.</p>
+<hr>
+<h2>Na afloop</h2>
+<h3>Event beëindigen</h3>
+<p>Zodra de stream klaar is, klik je op de regie-pagina op <strong>Beëindig event</strong>. Dit zet de status op "Ended" en het event verdwijnt uit het app-startscherm.</p>
+<h3>Afhandeling (prijzen naar de winnaars)</h3>
+<p>Onder de kop <strong>Afhandeling</strong> op de regie-pagina staat één blok per loterij met winnaars en per verkocht veilingitem. Dit vult zich pas zodra er daadwerkelijk getrokken of verkocht is. De stappenindicator per winnaar toont 5 bolletjes: <strong>Product → Bestelling → Factuur → Betaald → Afgehandeld</strong>.</p>
+<p>Voor een loterij met Fulfillment type "Loyalty points" staat hier alleen een groen vinkje: de punten zijn al bij de trekking bijgeschreven, er is niets verder te doen.</p>
+<p>Voor een prijs met Fulfillment type "Shopify product on order" of een verkocht veilingitem doorloop je deze stappen:</p>
+<ol>
+<li><p><strong>Maak Shopify-product</strong> (knop toont het bedrag erbij, bijvoorbeeld "Maak Shopify-product (€25.00)", met een punt, niet een komma: het bedrag wordt niet naar Nederlandse notatie vertaald). Dit maakt één keer een unlisted Shopify-product voor deze prijs. Bij een loterij met meerdere winnaars gebeurt dit maar één keer voor de hele loterij, niet per winnaar.</p>
+</li>
+<li><p>Per winnaar: <strong>Voeg toe aan bestelling</strong> zet het product op een (nieuwe of bestaande) draft order van die klant. Heeft de loterij meerdere winnaars, dan kun je ook <strong>Alles toevoegen aan bestellingen</strong> gebruiken om dit in één klik voor iedereen te doen.</p>
+</li>
+<li><p>Heeft de prijs een bedrag (Winner price of final_price &gt; 0), dan kun je daarna <strong>Stuur factuur</strong> klikken om de klant een betaallink te mailen. Een gratis prijs (prijs = 0) heeft geen factuurstap nodig.</p>
+</li>
+<li><p>De knop <strong>Check betalingen (N open)</strong> vraagt Shopify of openstaande facturen inmiddels betaald zijn. Dit draait toch elke nacht automatisch, de knop is er voor als je het zelf meteen wilt weten.</p>
+</li>
+<li><p>Zodra een winnaar de prijs echt heeft (afgehaald, verzonden, betaald), klik je op <strong>markeer afgehandeld</strong>. Dit is de enige stap die je altijd handmatig doet, het systeem weet niet wanneer iets fysiek is overhandigd. Per ongeluk geklikt? De link verandert dan in <strong>maak ongedaan</strong>.</p>
+</li>
+</ol>
+<h3>Exports</h3>
+<ul>
+<li><p><strong>Winnaars van loterijen</strong>: ga naar <strong>Events</strong> → <strong>Events</strong>, selecteer je event(en) en kies de actie <strong>"Export ALL raffle winners of selected events as CSV"</strong>. Je kunt ook naar <strong>Events</strong> → <strong>Raffle winners</strong> gaan, daar filteren en de actie <strong>"Export selected winners as CSV"</strong> gebruiken. Beide geven een CSV met e-mailadres, naam, Shopify-klant-ID (indien gekoppeld) en of de winnaar al een "je hebt gewonnen"-melding kreeg.</p>
+</li>
+<li><p><strong>Veilingresultaten</strong>: ga naar <strong>Events</strong> → <strong>Auction items</strong>, selecteer de verkochte items en kies <strong>"Export selected items as CSV"</strong>. Je krijgt item, startprijs, eindprijs, winnaar-e-mail en naam.</p>
+</li>
+<li><p><strong>Chatlog</strong>: op de Events-lijst, selecteer precies één event en kies de actie <strong>"Export chat CSV"</strong>.</p>
+</li>
+</ul>
+<hr>
+<h2>Problemen oplossen</h2>
+<p><strong>Trekking meldt "geen kijkers in de afgelopen 90s"</strong> De loterij blijft dan open, je kunt gewoon later opnieuw trekken. Oorzaken: niemand heeft de app-stream-pagina open met het scherm aan, of iedereen die openstaat is al uitgesloten (eerdere winnaar bij een loterij met "Exclude past winners", of op de uitsluitlijst staand). Check eerst de teller <strong>trekbaar</strong> naast Kijkers nu: staat die op 0 terwijl Kijkers nu wel hoger is, dan is uitsluiting de oorzaak, niet afwezigheid.</p>
+<p><strong>Kondig een trekking altijd ongeveer een minuut vooraf aan.</strong> Wie net zijn telefoon op slot heeft gedaan, stopt met pollen en is na 90 seconden niet meer trekbaar, ook al kijkt hij nog gewoon mee.</p>
+<p><strong>Winnaar blokkeert bij "Voeg toe aan bestelling"</strong> De foutmelding noemt dan een ontbrekende Shopify-koppeling. Vraag de winnaar in de app naar <strong>Instellingen</strong> te gaan en op <strong>Sync Shopify</strong> te tikken. Kan dat niet, koppel het account handmatig via de link naar de gebruikersadmin die in de foutmelding staat.</p>
+<p><strong>Een loterij met Fulfillment type "Loyalty points" lijkt niets te doen op de Afhandeling-pagina</strong> Dat is geen fout. De punten worden op het moment van trekken toegekend, niet later. Het enige wat je op de Afhandeling-pagina ziet is een groen vinkje ter bevestiging.</p>
+<p><strong>Verwarring over "Livestream-loterij" versus de campagneloterij</strong> In deze admin heet het model <strong>Livestream-loterij</strong> (zo staat het ook in het linkermenu onder Events). Dit is een andere loterij dan de "campagneloterij" in Campaign Studio. Ze delen geen gegevens: een winnaar van de ene telt niet mee bij de andere, en instellingen van de ene werken niet door in de andere.</p>
+<p><strong>Status op de regie-pagina staat in het Engels</strong> Je ziet "Scheduled", "Live" of "Ended" staan, ook al is de rest van de regie-pagina Nederlands. Dat is geen fout, de statuswaarden zelf zijn nooit vertaald.</p>
+<p><strong>Verkeerde winnaar getrokken bij een loterij</strong> Ga naar <strong>Events</strong> → <strong>Raffles</strong>, selecteer de loterij en gebruik de actie <strong>"Reset ALL winners for selected raffles' events"</strong>. Dit wist alle winnaars van het hele event (niet alleen die ene loterij) en zet alle loterijen van dat event terug op "Pending". Trek daarna opnieuw via de regie-pagina.</p>
+<p><strong>Veilingitem verschijnt niet in de app</strong> Controleer of je echt op <strong>Activeer</strong> hebt geklikt op de regie-pagina. Alleen een item met status "Active" is zichtbaar voor kijkers, en er kan maar één tegelijk actief zijn.</p>
+<p><strong>Dubbelklik op Trek nu / Sluit veiling</strong> Geen probleem. De knop wordt na de eerste klik even uitgeschakeld en de backend trekt of sluit nooit twee keer voor dezelfde loterij of hetzelfde item.</p>
+<p><strong>Factuur versturen lukt niet</strong> De prijs staat dan nog wel op de draft order, die stap gaat niet verloren. Probeer <strong>Stuur factuur</strong> gewoon opnieuw, dat is altijd veilig.</p>
+<p class="pad">Volledige handleiding &middot; afgedrukt vanaf docs/livestream-guide.md</p>
+</body>
+</html>
