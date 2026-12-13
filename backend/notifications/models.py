@@ -139,6 +139,12 @@ class NotificationDelivery(models.Model):
         help_text="Overrides the default email policy for this kind. Blank = use the kind default.",
     )
 
+    # 'sent' means the push service (e.g. FCM/Mozilla autopush) returned a
+    # 2xx for the request - it does NOT mean the device ever displayed the
+    # notification. A phone that is asleep, locked, or offline can accept
+    # delivery was attempted while nothing ever appears on screen; see
+    # notifications.services.send_notification for the TTL that bounds how
+    # long the push service will keep trying.
     push_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     email_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     push_error = models.TextField(blank=True)

@@ -362,6 +362,224 @@ class PushDeliveryTests(TestCase):
 
 
 @override_settings(**VAPID_SETTINGS)
+class PushTtlAndUrgencyTests(TestCase):
+    """TTL/Urgency fix: every push now carries an explicit, non-zero TTL and
+    an Urgency header, per PUSH_TTL_BY_KIND / PUSH_URGENCY_BY_KIND."""
+
+    def setUp(self):
+        self.user = make_user()
+        mail.outbox = []
+
+    @patch('notifications.services.webpush')
+    def test_ttl_is_always_passed_and_nonzero(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='announcement', title='T', body='B',
+                          dedupe_key='ttl:nonzero')
+
+        self.assertIn('ttl', mock_webpush.call_args.kwargs)
+        self.assertGreater(mock_webpush.call_args.kwargs['ttl'], 0)
+
+    @patch('notifications.services.webpush')
+    def test_announcement_uses_the_one_hour_drop_reminder_ttl(self, mock_webpush):
+        """'announcement' is the kind hob's T-60 drop reminder is sent under
+        (service_api.py defaults kind to 'announcement') - it must stay
+        short enough that a late wake-up is not told to hurry for a drop
+        that has already started."""
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='announcement', title='T', body='B',
+                          dedupe_key='ttl:announcement')
+
+        from notifications.services import PUSH_TTL_BY_KIND
+        self.assertEqual(mock_webpush.call_args.kwargs['ttl'],
+                         PUSH_TTL_BY_KIND['announcement'])
+
+    @patch('notifications.services.webpush')
+    def test_recommendations_uses_a_much_longer_ttl_than_announcement(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='recommendations', title='T', body='B',
+                          dedupe_key='ttl:recommendations')
+
+        from notifications.services import PUSH_TTL_BY_KIND
+        self.assertEqual(mock_webpush.call_args.kwargs['ttl'],
+                         PUSH_TTL_BY_KIND['recommendations'])
+        self.assertGreater(
+            PUSH_TTL_BY_KIND['recommendations'], PUSH_TTL_BY_KIND['announcement'],
+            'recommendations do not go stale the way a drop reminder does',
+        )
+
+    @patch('notifications.services.webpush')
+    def test_unlisted_kind_falls_back_to_the_default_ttl(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='some_future_kind', title='T', body='B',
+                          dedupe_key='ttl:unlisted')
+
+        from notifications.services import DEFAULT_PUSH_TTL
+        self.assertEqual(mock_webpush.call_args.kwargs['ttl'], DEFAULT_PUSH_TTL)
+
+    @patch('notifications.services.webpush')
+    def test_per_send_override_wins_over_the_kind_default(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='announcement', title='T', body='B',
+                          dedupe_key='ttl:override', push_ttl=42)
+
+        self.assertEqual(mock_webpush.call_args.kwargs['ttl'], 42)
+
+    @patch('notifications.services.webpush')
+    def test_omitting_push_ttl_keeps_the_kind_default(self, mock_webpush):
+        """Every existing caller (none of which know about push_ttl) must be
+        unaffected."""
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='birthday_gift', title='T', body='B',
+                          dedupe_key='ttl:nooverride')
+
+        from notifications.services import PUSH_TTL_BY_KIND
+        self.assertEqual(mock_webpush.call_args.kwargs['ttl'],
+                         PUSH_TTL_BY_KIND['birthday_gift'])
+
+    @patch('notifications.services.webpush')
+    def test_urgency_header_is_present_and_correctly_cased(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='transactional', title='T', body='B',
+                          dedupe_key='urgency:cased')
+
+        headers = mock_webpush.call_args.kwargs['headers']
+        self.assertIn('Urgency', headers)
+        self.assertEqual(headers['Urgency'], 'high')
+
+    @patch('notifications.services.webpush')
+    def test_time_critical_kind_gets_high_urgency(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='announcement', title='T', body='B',
+                          dedupe_key='urgency:announcement')
+
+        self.assertEqual(mock_webpush.call_args.kwargs['headers']['Urgency'], 'high')
+
+    @patch('notifications.services.webpush')
+    def test_low_value_kind_does_not_get_high_urgency(self, mock_webpush):
+        make_subscription(self.user)
+
+        send_notification(self.user, kind='recommendations', title='T', body='B',
+                          dedupe_key='urgency:recommendations')
+
+        self.assertNotEqual(
+            mock_webpush.call_args.kwargs['headers']['Urgency'], 'high',
+        )
+
+    @patch('notifications.services.webpush')
+    def test_settings_override_beats_the_hardcoded_ttl_table(self, mock_webpush):
+        make_subscription(self.user)
+
+        with override_settings(
+            NOTIFICATION_PUSH_TTL_OVERRIDES={'announcement': 7},
+            NOTIFICATION_PUSH_URGENCY_OVERRIDES={'announcement': 'low'},
+        ):
+            send_notification(self.user, kind='announcement', title='T', body='B',
+                              dedupe_key='ttl:settingsoverride')
+
+        self.assertEqual(mock_webpush.call_args.kwargs['ttl'], 7)
+        self.assertEqual(mock_webpush.call_args.kwargs['headers']['Urgency'], 'low')
+
+    @patch('notifications.services.webpush')
+    def test_existing_success_failure_semantics_are_unchanged(self, mock_webpush):
+        """The TTL/urgency fix must not touch push_status, last_success_at,
+        failure_count or the 410-deactivation path - same assertions as the
+        pre-existing PushDeliveryTests, re-checked here alongside the new
+        ttl/urgency kwargs to prove they coexist."""
+        subscription = make_subscription(self.user)
+
+        delivery = send_notification(
+            self.user, kind='announcement', title='T', body='B',
+            dedupe_key='semantics:success',
+        )
+
+        self.assertEqual(delivery.push_status, 'sent')
+        subscription.refresh_from_db()
+        self.assertIsNotNone(subscription.last_success_at)
+        self.assertEqual(subscription.failure_count, 0)
+
+    @patch('notifications.services.webpush')
+    def test_410_deactivation_is_unchanged_alongside_the_new_ttl_kwarg(self, mock_webpush):
+        subscription = make_subscription(self.user)
+        mock_webpush.side_effect = gone(410)
+
+        delivery = send_notification(
+            self.user, kind='announcement', title='T', body='B',
+            dedupe_key='semantics:410',
+        )
+
+        self.assertEqual(delivery.push_status, 'failed')
+        subscription.refresh_from_db()
+        self.assertFalse(subscription.is_active)
+        self.assertIsNotNone(subscription.deactivated_at)
+        # Still called with an explicit ttl even on the call that fails.
+        self.assertIn('ttl', mock_webpush.call_args.kwargs)
+
+
+@override_settings(**VAPID_SETTINGS)
+class SendTestPushAdminActionTests(TestCase):
+    """The 'Send a test push to selected devices' admin action.
+
+    This is the one call site `_push_to_subscription` gained two new
+    positional parameters (ttl, urgency) and the fix's own test suite never
+    touched: it is reached from PushSubscriptionAdmin.send_test_push, not
+    from send_notification, so none of the PushTtlAndUrgencyTests above
+    exercise it. Without a test here, a future refactor of
+    `_push_to_subscription`'s signature can reintroduce the exact TypeError
+    this fix's own admin.py call site hit and had to be hand-patched for.
+    """
+
+    def setUp(self):
+        from django.contrib.admin.sites import AdminSite
+
+        from .admin import PushSubscriptionAdmin
+
+        self.admin = PushSubscriptionAdmin(PushSubscription, AdminSite())
+        self.user = make_user()
+        self.request = type('R', (), {})()
+        self.messages = []
+        self.admin.message_user = (
+            lambda req, msg, level=None: self.messages.append(msg)
+        )
+
+    @patch('notifications.services.webpush')
+    def test_send_test_push_calls_push_to_subscription_with_ttl_and_urgency(
+        self, mock_webpush,
+    ):
+        """Guards the exact TypeError this fix's admin.py call site hit:
+        _push_to_subscription gained `ttl` and `urgency` and every call site
+        must pass them."""
+        make_subscription(self.user)
+
+        self.admin.send_test_push(
+            self.request, PushSubscription.objects.filter(user=self.user),
+        )
+
+        self.assertEqual(mock_webpush.call_args.kwargs['ttl'], 60 * 60)
+        self.assertEqual(mock_webpush.call_args.kwargs['headers']['Urgency'], 'high')
+        self.assertEqual(self.messages, ['Test push delivered to 1 device(s).'])
+
+    @patch('notifications.services.webpush')
+    def test_send_test_push_reports_failures_without_raising(self, mock_webpush):
+        make_subscription(self.user)
+        mock_webpush.side_effect = server_error(500)
+
+        self.admin.send_test_push(
+            self.request, PushSubscription.objects.filter(user=self.user),
+        )
+
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn('Failed:', self.messages[0])
+
+
+@override_settings(**VAPID_SETTINGS)
 class EmailPolicyTests(TestCase):
     """The four kind policies from the design doc."""
 

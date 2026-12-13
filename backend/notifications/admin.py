@@ -78,7 +78,7 @@ class PushSubscriptionAdmin(admin.ModelAdmin):
         """
         import json
 
-        from .services import _push_to_subscription
+        from .services import PUSH_URGENCY_HIGH, _push_to_subscription
 
         if not settings.VAPID_PRIVATE_KEY:
             self.message_user(
@@ -98,7 +98,13 @@ class PushSubscriptionAdmin(admin.ModelAdmin):
 
         delivered, failed = 0, []
         for subscription in queryset:
-            error = _push_to_subscription(subscription, payload)
+            # A diagnostic push must outlive a locked phone: with pywebpush's
+            # default TTL of 0 this action only ever answered "is the device
+            # awake this second?", which is what made the 08-12 test push look
+            # healthy while the 09-12 and 12-12 drop reminders vanished unseen.
+            error = _push_to_subscription(
+                subscription, payload, 60 * 60, PUSH_URGENCY_HIGH,
+            )
             if error is None:
                 delivered += 1
             else:

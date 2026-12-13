@@ -74,6 +74,107 @@ DEFAULT_KIND_CATEGORY = 'announcements'
 # Statuses that count as "the push service took the message".
 PUSH_GONE_STATUS_CODES = (404, 410)
 
+# --- Push TTL & urgency policy ---
+#
+# pywebpush (2.3.0, pinned in requirements.txt) defaults `ttl` to 0, and the
+# Web Push protocol defines TTL 0 as "deliver this instant or discard it
+# forever". The push service still answers 201 either way, so a locked,
+# asleep, or offline phone silently never got a single push this app has
+# ever sent - push_status='sent' recorded a delivery that nobody saw. Every
+# send now gets an explicit, per-kind TTL based on how long the message
+# stays true, not one global number.
+#
+# Urgency hints the push service how aggressively to wake a dozing/
+# power-constrained device. pywebpush passes it straight through as a header
+# (see `_push_to_subscription` - checked pywebpush.WebPusher.send: headers
+# go into a case-insensitive dict, so 'Urgency' is sent verbatim). Valid
+# values per the spec: 'very-low', 'low', 'normal', 'high'.
+PUSH_URGENCY_VERY_LOW = 'very-low'
+PUSH_URGENCY_LOW = 'low'
+PUSH_URGENCY_NORMAL = 'normal'
+PUSH_URGENCY_HIGH = 'high'
+
+PUSH_TTL_BY_KIND = {
+    # Shared by every service_api.py broadcast that does not pass its own
+    # kind (default 'announcement') - including hob's T-60 drop reminder and
+    # the "de bieren staan online" ping that follows it. A T-60 reminder is
+    # actively misleading once the drop has started, so 1h is the ceiling:
+    # long enough that a phone waking at 20:10 still gets it, short enough
+    # that a phone waking at 23:00 is not told to hurry for a drop that is
+    # long over. Other callers of this kind (welcome bonus, balance
+    # correction, the weekend pickup poll) are not time-boxed the same way,
+    # but losing the push for those just means the user sees the row next
+    # time they open the app - the outbox entry is not lost, only the nudge.
+    'announcement': 60 * 60,
+    # A birthday discount code stays valid for days and email is always sent
+    # as a backup channel (see KIND_POLICY['birthday_gift']), so the push
+    # only needs to survive an overnight gap, not an instant.
+    'birthday_gift': 24 * 60 * 60,
+    # Algorithmic beer suggestions do not go stale hour to hour - the
+    # longest leash of any kind, and the lowest urgency below.
+    'recommendations': 7 * 24 * 60 * 60,
+    # Order/pickup-adjacent: "pick up tomorrow", an auction win needing a
+    # reply. Tied to a same-day appointment or claim window; 12h survives an
+    # overnight sleep without drifting into "that offer is long gone".
+    'transactional': 12 * 60 * 60,
+    # Matches loyalty.services.raffles.REMINDER_WINDOW (reminders fire up to
+    # 3h before a draw), so a reminder can never outlive the draw it is
+    # about. Win/loss results are less time-sensitive but are safe under the
+    # same TTL - the outbox keeps the result regardless of whether the push
+    # itself lands.
+    'raffle': 3 * 60 * 60,
+    # A DM or reply is conversational, not an emergency, but should still
+    # reach a phone that only wakes up later the same day.
+    'community': 24 * 60 * 60,
+}
+
+# Conservative fallback for a kind that is not in the table above. There is
+# none today - NotificationKindSetting.KIND_CHOICES is a closed set - but a
+# future kind must not silently inherit pywebpush's TTL-0 behaviour. Kept
+# short on purpose: an unlisted kind might be time-sensitive, and
+# under-promising delivery is safer than over-promising it.
+DEFAULT_PUSH_TTL = 15 * 60
+
+PUSH_URGENCY_BY_KIND = {
+    # Time-boxed kinds (see the TTL table above) are worth nudging a dozing
+    # or power-constrained device for.
+    'announcement': PUSH_URGENCY_HIGH,
+    'birthday_gift': PUSH_URGENCY_NORMAL,
+    'recommendations': PUSH_URGENCY_LOW,
+    'transactional': PUSH_URGENCY_HIGH,
+    'raffle': PUSH_URGENCY_HIGH,
+    'community': PUSH_URGENCY_NORMAL,
+}
+DEFAULT_PUSH_URGENCY = PUSH_URGENCY_NORMAL
+
+
+def resolve_push_ttl(kind, override=None):
+    """Explicit per-send override wins, then an optional Django-settings
+    override (ops can tune a value without a deploy), then the hardcoded
+    per-kind table, then the conservative default.
+
+    Mirrors the precedence already used for `email_policy`
+    (resolve_email_policy) and the settings-override convention this app
+    already uses elsewhere (see e.g. users.services.shopify's
+    `getattr(settings, 'SHOPIFY_LOCATION_ID', ...)`).
+    """
+    if override is not None:
+        return override
+    overrides = getattr(settings, 'NOTIFICATION_PUSH_TTL_OVERRIDES', None) or {}
+    if kind in overrides:
+        return overrides[kind]
+    return PUSH_TTL_BY_KIND.get(kind, DEFAULT_PUSH_TTL)
+
+
+def resolve_push_urgency(kind):
+    """Same precedence as `resolve_push_ttl`, minus the per-send override -
+    no caller has needed one yet, and adding it is cheap later if one does."""
+    overrides = getattr(settings, 'NOTIFICATION_PUSH_URGENCY_OVERRIDES', None) or {}
+    if kind in overrides:
+        return overrides[kind]
+    return PUSH_URGENCY_BY_KIND.get(kind, DEFAULT_PUSH_URGENCY)
+
+
 # Admin-editable per-kind settings are cached briefly: a fan-out to many users
 # would otherwise repeat the same lookup once per recipient. Short enough that
 # a change in the admin takes effect within a minute.
@@ -123,7 +224,7 @@ def push_enabled_for_kind(kind):
 
 def send_notification(user, *, kind, title, body, data=None, dedupe_key,
                       email_subject=None, email_body=None, email_policy=None,
-                      tag=None):
+                      tag=None, push_ttl=None):
     """Deliver one message to one user, idempotently on `dedupe_key`.
 
     Returns the NotificationDelivery row. Calling twice with the same
@@ -141,6 +242,12 @@ def send_notification(user, *, kind, title, body, data=None, dedupe_key,
     per distinct message). Pass this when several distinct dedupe keys should
     still collapse into one tray slot - e.g. a back-and-forth DM conversation,
     where `tag` is per-conversation but `dedupe_key` is per-message.
+
+    `push_ttl` overrides the per-kind push TTL (see PUSH_TTL_BY_KIND) for
+    this one message, for a caller that knows this particular send's shelf
+    life better than its kind's default - e.g. a drop reminder computed from
+    the actual time remaining rather than the kind's blanket 1h. None keeps
+    the kind's own TTL, so every existing caller is unaffected.
     """
     data = data or {}
     if tag:
@@ -183,6 +290,7 @@ def send_notification(user, *, kind, title, body, data=None, dedupe_key,
 
     push_status, push_error = _deliver_push(
         user, kind, title, body, data, preference, dedupe_key,
+        push_ttl=push_ttl,
     )
     # An explicit argument wins, so an operator retrying a stuck row can
     # override it; otherwise the policy recorded on the row is authoritative.
@@ -194,6 +302,14 @@ def send_notification(user, *, kind, title, body, data=None, dedupe_key,
         email_policy=effective_policy,
     )
 
+    # 'sent' means the push service accepted the message (HTTP 2xx) - it does
+    # NOT mean the device displayed it. With an explicit TTL (see above) that
+    # gap is now a bounded, known window instead of "basically always",
+    # but it still exists: a 'sent' push can expire unseen before the TTL
+    # runs out, or the browser can drop/dedupe it client-side. Finding that
+    # out cost a full investigation (09-12 and 12-12 drop reminders "sent"
+    # to 148 recipients with zero errors, zero visible notifications) -
+    # leaving this here so the next person does not have to rediscover it.
     delivery.push_status = push_status
     delivery.push_error = push_error
     delivery.email_status = email_status
@@ -214,7 +330,8 @@ def send_notification(user, *, kind, title, body, data=None, dedupe_key,
 
 # --- Channel: push ---
 
-def _deliver_push(user, kind, title, body, data, preference, dedupe_key):
+def _deliver_push(user, kind, title, body, data, preference, dedupe_key,
+                  push_ttl=None):
     """Push to every active subscription. Returns (status, error)."""
     if not push_enabled_for_kind(kind):
         return 'skipped', 'Push is switched off for this kind in the admin'
@@ -251,10 +368,13 @@ def _deliver_push(user, kind, title, body, data, preference, dedupe_key):
         'tag': data.get('tag') or dedupe_key,
     })
 
+    ttl = resolve_push_ttl(kind, override=push_ttl)
+    urgency = resolve_push_urgency(kind)
+
     accepted = 0
     errors = []
     for subscription in subscriptions:
-        error = _push_to_subscription(subscription, payload)
+        error = _push_to_subscription(subscription, payload, ttl, urgency)
         if error is None:
             accepted += 1
         else:
@@ -265,7 +385,7 @@ def _deliver_push(user, kind, title, body, data, preference, dedupe_key):
     return 'failed', '; '.join(errors) or 'Push failed'
 
 
-def _push_to_subscription(subscription, payload):
+def _push_to_subscription(subscription, payload, ttl, urgency):
     """Send to one subscription. Returns None on success, an error string otherwise."""
     try:
         webpush(
@@ -281,6 +401,15 @@ def _push_to_subscription(subscription, payload):
             # pywebpush mutates the claims dict (it fills in aud/exp), so build
             # a fresh one per call rather than sharing a module-level dict.
             vapid_claims={'sub': settings.VAPID_SUBJECT},
+            # Explicit TTL - pywebpush defaults to 0, which the push service
+            # reads as "deliver now or discard forever". See PUSH_TTL_BY_KIND
+            # for why this value depends on the notification's kind.
+            ttl=ttl,
+            # pywebpush.WebPusher._prepare_send_data wraps `headers` in a
+            # CaseInsensitiveDict before it goes on the wire, so the header
+            # name's casing here is cosmetic - 'Urgency' matches the spec's
+            # own capitalisation.
+            headers={'Urgency': urgency},
         )
     except WebPushException as exc:
         status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
