@@ -96,6 +96,14 @@ COMBINES_WITH_ALL = {
 # inventing a new source of truth.
 SHOP_BASE_URL = 'https://houseofbeers.nl'
 
+# Per-page retry pauses (seconds) for the rich catalog walk when Shopify
+# throttles mid-pagination — the bucket refills at a fixed rate, so waiting
+# and retrying the same page completes the walk where an abort never can.
+# Tests patch this to zeros; total worst-case delay ~50s/page is fine for
+# the hourly warm task (the request path is shielded by the 5-min
+# negative cache in recommendations.services_swipe).
+RICH_WALK_RETRY_SLEEPS = (5, 15, 30)
+
 
 class ShopifyService:
     """Service for interacting with Shopify Admin API."""
@@ -1662,7 +1670,18 @@ class ShopifyService:
         cursor = None
         failed = False
         for _page in range(200):  # safety bound; walks the whole active catalog
-            data = self._graphql_request(query, {"cursor": cursor})
+            data = None
+            for attempt, pause in enumerate((0,) + RICH_WALK_RETRY_SLEEPS):
+                if pause:
+                    # Throttled: this walk drains Shopify's leaky bucket
+                    # faster than it refills (observed in prod 2026-12-14 —
+                    # two complete walk failures back-to-back). Waiting lets
+                    # the bucket recover so the SAME page can be retried,
+                    # instead of aborting the whole walk.
+                    time.sleep(pause)
+                data = self._graphql_request(query, {"cursor": cursor})
+                if data:
+                    break
             if not data:
                 # A failed/throttled request mid-pagination leaves `products`
                 # holding only PART of the active catalog. Callers (the

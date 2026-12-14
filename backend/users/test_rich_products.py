@@ -449,9 +449,42 @@ class RichProductPaginationTests(TestCase):
 
     def test_first_page_failure_returns_empty_list_not_an_exception(self):
         service = _service()
-        with patch.object(service, '_graphql_request', return_value=None):
+        with patch('users.services.shopify.RICH_WALK_RETRY_SLEEPS', ()), \
+                patch.object(service, '_graphql_request', return_value=None):
             products = service.get_active_products_rich()
         self.assertEqual(products, [])
+
+    def test_throttled_page_is_retried_and_the_walk_completes(self):
+        """
+        A throttled page must be RETRIED (after a bucket-refill pause), not
+        abort the walk — observed in prod 2026-12-14: the walk drains the
+        leaky bucket faster than it refills, so without retries a complete
+        walk was impossible. Sleeps patched to zero-delay single retry.
+        """
+        service = _service()
+        page1 = {
+            'products': {
+                'pageInfo': {'hasNextPage': True, 'endCursor': 'cursor-1'},
+                'edges': [{'node': _product_node(
+                    legacyResourceId='111', handle='beer-one',
+                )}],
+            }
+        }
+        page2 = {
+            'products': {
+                'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                'edges': [{'node': _product_node(
+                    legacyResourceId='222', handle='beer-two',
+                )}],
+            }
+        }
+        with patch('users.services.shopify.RICH_WALK_RETRY_SLEEPS', (0,)), \
+                patch.object(service, '_graphql_request') as mock_gql:
+            # Page 2 is throttled once (None), then succeeds on the retry.
+            mock_gql.side_effect = [page1, None, page2]
+            products = service.get_active_products_rich()
+        self.assertEqual(mock_gql.call_count, 3)
+        self.assertEqual([p['handle'] for p in products], ['beer-one', 'beer-two'])
 
     def test_mid_pagination_failure_discards_the_partial_catalog(self):
         """
@@ -477,11 +510,13 @@ class RichProductPaginationTests(TestCase):
             }
         }
 
-        with patch.object(service, '_graphql_request') as mock_gql:
+        with patch('users.services.shopify.RICH_WALK_RETRY_SLEEPS', ()), \
+                patch.object(service, '_graphql_request') as mock_gql:
             # Two good pages accumulate 2 products, then the 3rd request
             # fails (Shopify THROTTLED, timeout, etc.) — simulated as None,
             # the same falsy-return contract _graphql_request uses for any
-            # failure.
+            # failure. Retries disabled here: with every attempt failing,
+            # the walk must still discard the partial catalog.
             mock_gql.side_effect = [page1, page2, None]
             products = service.get_active_products_rich()
 
