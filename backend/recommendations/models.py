@@ -84,3 +84,8 @@ class SixpackCheckout(models.Model):
 
     def __str__(self):
         return f"{self.user.email} - {self.discount_code or 'no code'} ({self.charm_price})"
+
+
+# Bierhoppen (daily beer swipe) models live in their own module to keep this
+# file readable; same idiom as loyalty/models.py with models_campaigns.
+from .models_swipe import *  # noqa: E402,F401,F403

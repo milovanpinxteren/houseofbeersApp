@@ -1,0 +1,764 @@
+"""
+Tests for Bierhoppen — the daily beer swipe deck.
+
+The rich product cache is primed directly (never a live Shopify call) and the
+recommender HTTP call is always mocked.
+"""
+
+from datetime import timedelta
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from recommendations.models import Favorite
+from recommendations.models_swipe import (BeerSwipe, SwipeDeck, SwipeEvent,
+                                          SwipeSettings, UserTasteProfile)
+from recommendations import services_swipe
+from recommendations.services_swipe import (RICH_PRODUCT_CACHE_KEY,
+                                            get_feedback_payload,
+                                            get_or_create_deck,
+                                            record_swipe)
+
+User = get_user_model()
+
+STYLES = ['IPA', 'Stout', 'Saison', 'Tripel', 'Lager', 'Sour', 'Pilsner',
+          'Dubbel', 'Quadrupel', 'Witbier']
+
+
+def make_product(index, style=None, rating=4.0, created_days_ago=400, tags=None,
+                 product_type=None):
+    """One rich-cache product dict."""
+    style = style if style is not None else STYLES[index % len(STYLES)]
+    created = timezone.now() - timedelta(days=created_days_ago)
+    return {
+        'id': 1000 + index,
+        'title': f"Beer {index}",
+        'vendor': f"Brouwerij {index % 4}",
+        'product_type': product_type if product_type is not None else style,
+        'style': style,
+        'tags': tags if tags is not None else ['bier'],
+        'price': '4.50',
+        'variant_id': str(9000 + index),
+        'image_url': f"https://cdn/beer-{index}.jpg",
+        'handle': f"beer-{index}",
+        'product_url': f"https://houseofbeers.nl/products/beer-{index}",
+        'created_at': created.isoformat(),
+        'abv': 6.5,
+        'untappd_rating': rating,
+        'untappd_checkins': 120,
+        'untappd_url': f"https://untappd.com/b/{index}",
+        'country': 'Nederland',
+        'volume': '33cl',
+        'description': f"Een lekker biertje {index}",
+        'inventory': 10,
+    }
+
+
+def prime_cache(products):
+    cache.set(RICH_PRODUCT_CACHE_KEY, products, 300)
+
+
+@override_settings(CACHES={'default': {
+    'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}})
+class SwipeTestBase(TestCase):
+
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user(
+            email='swiper@example.com', password='pw12345!',
+            username='swiper@example.com',
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        self.products = [make_product(i) for i in range(40)]
+        prime_cache(self.products)
+
+    def tearDown(self):
+        cache.clear()
+
+
+class SwipeSettingsTests(SwipeTestBase):
+
+    def test_defaults(self):
+        cfg = SwipeSettings.load()
+        self.assertEqual(cfg.deck_size, 15)
+        self.assertEqual(cfg.dislike_cooldown_days, 180)
+        self.assertEqual(cfg.skip_cooldown_days, 14)
+        self.assertTrue(cfg.enabled)
+        self.assertEqual(cfg.excluded_tags, 'app-only,app-archived,presale')
+        self.assertEqual(cfg.excluded_product_types, '')
+
+    def test_singleton_always_pk_one(self):
+        first = SwipeSettings.load()
+        second = SwipeSettings.objects.create(deck_size=5)
+        self.assertEqual(second.pk, 1)
+        self.assertEqual(SwipeSettings.objects.count(), 1)
+        first.refresh_from_db()
+        self.assertEqual(first.deck_size, 5)
+
+    def test_delete_is_a_no_op(self):
+        cfg = SwipeSettings.load()
+        cfg.delete()
+        self.assertEqual(SwipeSettings.objects.count(), 1)
+
+    def test_kill_switch_hides_everything(self):
+        cfg = SwipeSettings.load()
+        cfg.enabled = False
+        cfg.save()
+
+        response = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'enabled': False})
+        # No deck is generated while the feature is off
+        self.assertFalse(SwipeDeck.objects.exists())
+
+
+class DeckGenerationTests(SwipeTestBase):
+
+    def _deck_ids(self):
+        response = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertEqual(response.status_code, 200)
+        return [card['product_id'] for card in response.json()['cards']]
+
+    def test_deck_has_deck_size_cards(self):
+        data = self.client.get('/api/recommendations/swipe/deck/').json()
+        self.assertTrue(data['enabled'])
+        self.assertEqual(data['deck_size'], 15)
+        self.assertEqual(len(data['cards']), 15)
+        self.assertEqual(data['remaining'], 15)
+        self.assertEqual(data['swiped_today'], 0)
+        self.assertFalse(data['completed'])
+        self.assertEqual(data['liked_today'], [])
+        self.assertEqual(data['date'], timezone.localdate().isoformat())
+
+    def test_card_shape(self):
+        card = self.client.get('/api/recommendations/swipe/deck/').json()['cards'][0]
+        for key in ('product_id', 'variant_id', 'title', 'vendor', 'style', 'abv',
+                    'untappd_rating', 'untappd_checkins', 'price', 'image_url',
+                    'description', 'product_url', 'country', 'volume',
+                    'cart_url', 'is_favorite'):
+            self.assertIn(key, card)
+        self.assertTrue(card['cart_url'].startswith('https://houseofbeers.nl/cart/'))
+        self.assertTrue(card['cart_url'].endswith('?attributes[source]=app-bierhoppen'))
+        self.assertFalse(card['is_favorite'])
+
+    def test_deck_is_stable_across_requests(self):
+        first = self._deck_ids()
+        second = self._deck_ids()
+        self.assertEqual(first, second)
+        self.assertEqual(SwipeDeck.objects.filter(user=self.user).count(), 1)
+
+    def test_deck_is_deterministic_for_same_inputs(self):
+        """Same user id + date + pool => same deck, order included."""
+        today = timezone.localdate()
+        deck_one = get_or_create_deck(self.user, today)
+        ids_one = deck_one.product_ids
+
+        SwipeDeck.objects.all().delete()
+        deck_two = get_or_create_deck(self.user, today)
+        self.assertEqual(ids_one, deck_two.product_ids)
+
+    def test_is_favorite_flag(self):
+        product = self.products[0]
+        Favorite.objects.create(
+            user=self.user, beer_id='x', variant_id=str(99999),
+            title='Other', style='IPA',
+        )
+        # Favorite on an unrelated variant does not flag anything
+        data = self.client.get('/api/recommendations/swipe/deck/').json()
+        self.assertTrue(all(not card['is_favorite'] for card in data['cards']))
+        self.assertIsNotNone(product)
+
+
+class ColdStartTests(SwipeTestBase):
+
+    def test_first_deck_covers_distinct_styles(self):
+        deck = get_or_create_deck(self.user)
+        styles = [
+            next(p for p in self.products if str(p['id']) == pid)['style']
+            for pid in deck.product_ids
+        ]
+        # 10 distinct styles in the fixture, 15 cards => every style once,
+        # the rest are second-bests. Must be at least the 10 distinct styles.
+        self.assertEqual(len(set(styles)), 10)
+
+    def test_cold_start_prefers_highest_rated_per_style(self):
+        products = [
+            make_product(0, style='IPA', rating=3.0),
+            make_product(1, style='IPA', rating=4.6),
+            make_product(2, style='Stout', rating=3.2),
+            make_product(3, style='Stout', rating=4.8),
+        ]
+        prime_cache(products)
+        cfg = SwipeSettings.load()
+        cfg.deck_size = 2
+        cfg.save()
+
+        deck = get_or_create_deck(self.user)
+        self.assertEqual(set(deck.product_ids), {'1001', '1003'})
+
+
+class ScoredDeckTests(SwipeTestBase):
+    """Past the cold-start threshold the deck is scored, not just diverse."""
+
+    def _seed_history(self, style, verdict, count, start=500):
+        today = timezone.localdate()
+        BeerSwipe.objects.bulk_create([
+            BeerSwipe(user=self.user, product_id=f"hist{start + i}",
+                      verdict=verdict, deck_date=today, style=style)
+            for i in range(count)
+        ])
+
+    def test_liked_style_dominates_the_exploit_slots(self):
+        self._seed_history('IPA', BeerSwipe.VERDICT_LIKE, 6)
+        self._seed_history('Stout', BeerSwipe.VERDICT_DISLIKE, 6, start=600)
+
+        taste = services_swipe.compute_user_taste(self.user)
+        self.assertEqual(taste['total_swipes'], 12)
+        self.assertGreater(taste['styles']['ipa']['affinity'],
+                           taste['styles']['stout']['affinity'])
+
+        deck = get_or_create_deck(self.user)
+        by_id = {str(p['id']): p for p in self.products}
+        styles = [by_id[pid]['style'] for pid in deck.product_ids]
+        self.assertGreater(styles.count('IPA'), styles.count('Stout'))
+
+    def test_scored_deck_is_deterministic(self):
+        self._seed_history('IPA', BeerSwipe.VERDICT_LIKE, 6)
+        today = timezone.localdate()
+
+        first = get_or_create_deck(self.user, today).product_ids
+        SwipeDeck.objects.all().delete()
+        second = get_or_create_deck(self.user, today).product_ids
+        self.assertEqual(first, second)
+        self.assertEqual(len(first), 15)
+
+    def test_short_pool_yields_a_short_deck(self):
+        self._seed_history('IPA', BeerSwipe.VERDICT_LIKE, 6)
+        prime_cache(self.products[:4])
+        deck = get_or_create_deck(self.user)
+        self.assertEqual(len(deck.product_ids), 4)
+        self.assertEqual(len(set(deck.product_ids)), 4)
+
+
+class ExclusionTests(SwipeTestBase):
+
+    def _pool_ids(self):
+        SwipeDeck.objects.all().delete()
+        cfg = SwipeSettings.load()
+        pool = services_swipe._candidate_pool(
+            self.user, services_swipe._get_rich_products(), cfg
+        )
+        return {str(p['id']) for p in pool}
+
+    def _swipe_row(self, product, verdict, updated_days_ago=0):
+        row = BeerSwipe.objects.create(
+            user=self.user, product_id=str(product['id']), verdict=verdict,
+            deck_date=timezone.localdate(), style=product['style'],
+            variant_id=product['variant_id'],
+        )
+        if updated_days_ago:
+            BeerSwipe.objects.filter(pk=row.pk).update(
+                updated_at=timezone.now() - timedelta(days=updated_days_ago)
+            )
+        return row
+
+    def test_liked_never_returns(self):
+        self._swipe_row(self.products[0], BeerSwipe.VERDICT_LIKE,
+                        updated_days_ago=900)
+        self.assertNotIn('1000', self._pool_ids())
+
+    def test_dislike_cooldown(self):
+        self._swipe_row(self.products[1], BeerSwipe.VERDICT_DISLIKE,
+                        updated_days_ago=10)
+        self.assertNotIn('1001', self._pool_ids())
+
+    def test_dislike_outside_cooldown_is_eligible_again(self):
+        self._swipe_row(self.products[1], BeerSwipe.VERDICT_DISLIKE,
+                        updated_days_ago=200)
+        self.assertIn('1001', self._pool_ids())
+
+    def test_skip_cooldown(self):
+        self._swipe_row(self.products[2], BeerSwipe.VERDICT_SKIP,
+                        updated_days_ago=3)
+        self.assertNotIn('1002', self._pool_ids())
+
+    def test_skip_outside_cooldown_is_eligible_again(self):
+        self._swipe_row(self.products[2], BeerSwipe.VERDICT_SKIP,
+                        updated_days_ago=30)
+        self.assertIn('1002', self._pool_ids())
+
+    def test_favorites_excluded_by_variant_id(self):
+        Favorite.objects.create(
+            user=self.user, beer_id='abc',
+            variant_id=self.products[3]['variant_id'],
+            title=self.products[3]['title'],
+        )
+        self.assertNotIn('1003', self._pool_ids())
+
+    def test_excluded_tags(self):
+        products = [make_product(i) for i in range(5)]
+        products[0]['tags'] = ['bier', 'App-Only']  # case-insensitive match
+        products[1]['tags'] = ['presale']
+        prime_cache(products)
+        pool = self._pool_ids()
+        self.assertNotIn('1000', pool)
+        self.assertNotIn('1001', pool)
+        self.assertIn('1002', pool)
+
+    def test_excluded_product_types(self):
+        products = [make_product(i) for i in range(5)]
+        products[4]['product_type'] = 'Merchandise'
+        prime_cache(products)
+        cfg = SwipeSettings.load()
+        cfg.excluded_product_types = 'merchandise, glaswerk'
+        cfg.save()
+        self.assertNotIn('1004', self._pool_ids())
+
+
+class RecordSwipeTests(SwipeTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.deck = get_or_create_deck(self.user)
+        self.deck_ids = self.deck.product_ids
+
+    def test_bad_verdict_is_rejected(self):
+        response = self.client.post('/api/recommendations/swipe/', {
+            'product_id': self.deck_ids[0], 'verdict': 'love',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('error', response.json())
+        self.assertFalse(BeerSwipe.objects.exists())
+
+    def test_missing_product_id_is_rejected(self):
+        response = self.client.post('/api/recommendations/swipe/',
+                                    {'verdict': 'like'}, format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_product_outside_deck_is_rejected(self):
+        outsider = next(
+            str(p['id']) for p in self.products
+            if str(p['id']) not in self.deck_ids
+        )
+        response = self.client.post('/api/recommendations/swipe/', {
+            'product_id': outsider, 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(BeerSwipe.objects.exists())
+
+    def test_swipe_records_snapshot_and_decrements_remaining(self):
+        product_id = self.deck_ids[0]
+        response = self.client.post('/api/recommendations/swipe/', {
+            'product_id': product_id, 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body['recorded'])
+        self.assertEqual(body['remaining'], len(self.deck_ids) - 1)
+        self.assertFalse(body['completed'])
+
+        swipe = BeerSwipe.objects.get(user=self.user, product_id=product_id)
+        product = next(p for p in self.products if str(p['id']) == product_id)
+        self.assertEqual(swipe.verdict, 'like')
+        self.assertEqual(swipe.title, product['title'])
+        self.assertEqual(swipe.style, product['style'])
+        self.assertEqual(swipe.variant_id, product['variant_id'])
+        self.assertEqual(swipe.price, Decimal('4.50'))
+        self.assertEqual(swipe.deck_date, timezone.localdate())
+        self.assertEqual(swipe.times_swiped, 1)
+
+    def test_reposting_same_day_updates_verdict_without_counting_again(self):
+        product_id = self.deck_ids[0]
+        for verdict in ('like', 'dislike', 'dislike'):
+            response = self.client.post('/api/recommendations/swipe/', {
+                'product_id': product_id, 'verdict': verdict,
+            }, format='json')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['remaining'], len(self.deck_ids) - 1)
+
+        self.assertEqual(BeerSwipe.objects.filter(user=self.user).count(), 1)
+        swipe = BeerSwipe.objects.get(user=self.user, product_id=product_id)
+        self.assertEqual(swipe.verdict, 'dislike')
+        self.assertEqual(swipe.times_swiped, 1)
+
+    def test_times_swiped_increments_on_a_later_deck_day(self):
+        product = self.products[0]
+        BeerSwipe.objects.create(
+            user=self.user, product_id=str(product['id']),
+            verdict=BeerSwipe.VERDICT_DISLIKE,
+            deck_date=timezone.localdate() - timedelta(days=200),
+        )
+        BeerSwipe.objects.filter(user=self.user).update(
+            updated_at=timezone.now() - timedelta(days=200)
+        )
+        SwipeDeck.objects.all().delete()
+        # Force the product into today's deck by shrinking the catalogue
+        prime_cache([product])
+        remaining, completed = record_swipe(self.user, str(product['id']), 'like')
+        self.assertEqual(remaining, 0)
+        self.assertTrue(completed)
+
+        swipe = BeerSwipe.objects.get(user=self.user, product_id=str(product['id']))
+        self.assertEqual(swipe.times_swiped, 2)
+        self.assertEqual(swipe.deck_date, timezone.localdate())
+
+    def test_deck_completion_is_stamped_once(self):
+        for index, product_id in enumerate(self.deck_ids):
+            response = self.client.post('/api/recommendations/swipe/', {
+                'product_id': product_id, 'verdict': 'skip',
+            }, format='json')
+            body = response.json()
+            expected_completed = index == len(self.deck_ids) - 1
+            self.assertEqual(body['completed'], expected_completed)
+
+        self.deck.refresh_from_db()
+        self.assertIsNotNone(self.deck.completed_at)
+        stamped_at = self.deck.completed_at
+
+        # Re-posting after completion must not move the timestamp
+        self.client.post('/api/recommendations/swipe/', {
+            'product_id': self.deck_ids[0], 'verdict': 'like',
+        }, format='json')
+        self.deck.refresh_from_db()
+        self.assertEqual(self.deck.completed_at, stamped_at)
+
+    def test_cards_missing_from_cache_do_not_block_completion(self):
+        """A card that sold out overnight is dropped, not left pending."""
+        survivors = [
+            p for p in self.products if str(p['id']) in self.deck_ids[:3]
+        ]
+        prime_cache(survivors)
+        for product in survivors:
+            self.client.post('/api/recommendations/swipe/', {
+                'product_id': str(product['id']), 'verdict': 'like',
+            }, format='json')
+
+        data = self.client.get('/api/recommendations/swipe/deck/').json()
+        self.assertEqual(data['remaining'], 0)
+        self.assertTrue(data['completed'])
+        self.assertEqual(len(data['cards']), 0)
+        self.assertEqual(len(data['liked_today']), 3)
+
+
+class AnalyticsEventTests(SwipeTestBase):
+
+    def test_swipe_and_completion_events(self):
+        from analytics.models import UsageEvent
+
+        deck_ids = get_or_create_deck(self.user).product_ids
+        for product_id in deck_ids:
+            self.client.post('/api/recommendations/swipe/', {
+                'product_id': product_id, 'verdict': 'skip',
+            }, format='json')
+
+        swipes = UsageEvent.objects.filter(
+            user=self.user, event_type='bierhoppen_swipe'
+        )
+        self.assertEqual(swipes.count(), len(deck_ids))
+        self.assertEqual(swipes.first().metadata.get('verdict'), 'skip')
+
+        # Completion fires exactly once, also after re-posting a card
+        self.client.post('/api/recommendations/swipe/', {
+            'product_id': deck_ids[0], 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(
+            UsageEvent.objects.filter(
+                user=self.user, event_type='bierhoppen_deck_completed'
+            ).count(),
+            1,
+        )
+
+
+class SwipeEventTests(SwipeTestBase):
+
+    def test_every_record_swipe_appends_exactly_one_event(self):
+        deck_ids = get_or_create_deck(self.user).product_ids
+        record_swipe(self.user, deck_ids[0], 'like')
+        record_swipe(self.user, deck_ids[0], 'like')   # idempotent re-post
+        record_swipe(self.user, deck_ids[0], 'dislike')
+        record_swipe(self.user, deck_ids[1], 'skip')
+
+        events = list(SwipeEvent.objects.filter(user=self.user).order_by('id'))
+        self.assertEqual(len(events), 4)
+        self.assertEqual([e.verdict for e in events],
+                         ['like', 'like', 'dislike', 'skip'])
+        self.assertTrue(all(e.source == SwipeEvent.SOURCE_DECK for e in events))
+        self.assertEqual(events[0].product_id, deck_ids[0])
+        self.assertEqual(events[0].deck_date, timezone.localdate())
+        # Snapshot fields come from the card
+        self.assertTrue(events[0].style)
+        self.assertTrue(events[0].vendor)
+        self.assertEqual(events[0].abv, Decimal('6.5'))
+
+        # The aggregate is still one row per (user, product)
+        self.assertEqual(BeerSwipe.objects.filter(user=self.user).count(), 2)
+        self.assertEqual(
+            BeerSwipe.objects.get(user=self.user, product_id=deck_ids[0]).verdict,
+            'dislike',
+        )
+
+    def test_unlike_appends_an_unlike_event(self):
+        deck_ids = get_or_create_deck(self.user).product_ids
+        record_swipe(self.user, deck_ids[0], 'like')
+        SwipeEvent.objects.all().delete()
+
+        response = self.client.delete(
+            f"/api/recommendations/swipe/liked/{deck_ids[0]}/"
+        )
+        self.assertEqual(response.status_code, 200)
+
+        event = SwipeEvent.objects.get(user=self.user)
+        self.assertEqual(event.source, SwipeEvent.SOURCE_UNLIKE)
+        self.assertEqual(event.verdict, 'skip')
+        self.assertEqual(event.product_id, deck_ids[0])
+
+
+class LikedListTests(SwipeTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.deck_ids = get_or_create_deck(self.user).product_ids
+        self.liked = self.deck_ids[:3]
+        for product_id in self.liked:
+            record_swipe(self.user, product_id, 'like')
+
+    def test_liked_list_newest_first_with_buyable_flag(self):
+        response = self.client.get('/api/recommendations/swipe/liked/')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['count'], 3)
+        self.assertEqual(
+            [beer['product_id'] for beer in body['beers']],
+            list(reversed(self.liked)),
+        )
+        for beer in body['beers']:
+            self.assertTrue(beer['buyable'])
+            self.assertTrue(beer['cart_url'].endswith(
+                '?attributes[source]=app-bierhoppen'))
+            self.assertIn('liked_at', beer)
+            self.assertIn('is_favorite', beer)
+            # Catalogue extras the mobile LikedBeer type expects
+            self.assertEqual(beer['untappd_checkins'], 120)
+            self.assertEqual(beer['country'], 'Nederland')
+            self.assertEqual(beer['volume'], '33cl')
+
+    def test_unbuyable_liked_beer_has_no_cart_url(self):
+        remaining = [p for p in self.products if str(p['id']) != self.liked[0]]
+        prime_cache(remaining)
+
+        body = self.client.get('/api/recommendations/swipe/liked/').json()
+        gone = next(b for b in body['beers'] if b['product_id'] == self.liked[0])
+        self.assertFalse(gone['buyable'])
+        self.assertIsNone(gone['cart_url'])
+        self.assertTrue(gone['title'])  # snapshot still renders
+        self.assertIsNone(gone['country'])
+        self.assertIsNone(gone['untappd_checkins'])
+
+    def test_cart_link_for_selection(self):
+        response = self.client.post('/api/recommendations/swipe/liked/cart/', {
+            'product_ids': self.liked[:2],
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        cart_url = response.json()['cart_url']
+        self.assertEqual(response.json()['item_count'], 2)
+
+        variants = [
+            next(p['variant_id'] for p in self.products if str(p['id']) == pid)
+            for pid in self.liked[:2]
+        ]
+        path = cart_url.split('/cart/')[1].split('?')[0]
+        self.assertEqual(set(path.split(',')),
+                         {f"{variant}:1" for variant in variants})
+        self.assertTrue(cart_url.endswith('?attributes[source]=app-bierhoppen'))
+
+    def test_cart_link_requires_a_buyable_selection(self):
+        prime_cache([p for p in self.products
+                     if str(p['id']) not in self.liked])
+        response = self.client.post('/api/recommendations/swipe/liked/cart/', {
+            'product_ids': self.liked,
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('error', response.json())
+
+    def test_cart_link_rejects_empty_body(self):
+        response = self.client.post('/api/recommendations/swipe/liked/cart/',
+                                    {'product_ids': []}, format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_unlike_flips_the_row_to_skip(self):
+        response = self.client.delete(
+            f"/api/recommendations/swipe/liked/{self.liked[0]}/"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'removed': True})
+
+        swipe = BeerSwipe.objects.get(user=self.user, product_id=self.liked[0])
+        self.assertEqual(swipe.verdict, 'skip')
+        body = self.client.get('/api/recommendations/swipe/liked/').json()
+        self.assertEqual(body['count'], 2)
+
+    def test_unlike_unknown_product_is_a_json_404(self):
+        response = self.client.delete('/api/recommendations/swipe/liked/404404/')
+        self.assertEqual(response.status_code, 404)
+        self.assertIn('error', response.json())
+
+
+class FeedbackPayloadTests(SwipeTestBase):
+
+    def test_none_without_swipes(self):
+        self.assertIsNone(get_feedback_payload(self.user))
+
+    def test_shape_and_ordering(self):
+        deck_ids = get_or_create_deck(self.user).product_ids
+        record_swipe(self.user, deck_ids[0], 'like')
+        record_swipe(self.user, deck_ids[1], 'dislike')
+        record_swipe(self.user, deck_ids[2], 'skip')
+        record_swipe(self.user, deck_ids[3], 'like')
+
+        payload = get_feedback_payload(self.user)
+        self.assertEqual(set(payload), {'liked_ids', 'disliked_ids', 'skipped_ids'})
+        self.assertEqual(payload['liked_ids'], [deck_ids[3], deck_ids[0]])
+        self.assertEqual(payload['disliked_ids'], [deck_ids[1]])
+        self.assertEqual(payload['skipped_ids'], [deck_ids[2]])
+
+    def test_lists_are_capped(self):
+        today = timezone.localdate()
+        BeerSwipe.objects.bulk_create([
+            BeerSwipe(user=self.user, product_id=f"p{i}",
+                      verdict=BeerSwipe.VERDICT_LIKE, deck_date=today)
+            for i in range(services_swipe.FEEDBACK_CAP + 25)
+        ])
+        payload = get_feedback_payload(self.user)
+        self.assertEqual(len(payload['liked_ids']), services_swipe.FEEDBACK_CAP)
+
+
+class FeedbackAttachmentTests(SwipeTestBase):
+    """The recommender proxy must carry the caller's swipes."""
+
+    def setUp(self):
+        super().setUp()
+        deck_ids = get_or_create_deck(self.user).product_ids
+        record_swipe(self.user, deck_ids[0], 'like')
+        record_swipe(self.user, deck_ids[1], 'dislike')
+        self.liked_id = deck_ids[0]
+        self.disliked_id = deck_ids[1]
+
+    def _service(self):
+        from recommendations.services import RecommendationService
+        return RecommendationService()
+
+    def test_recommendations_payload_carries_feedback(self):
+        with patch.object(self._service().__class__, '_make_request',
+                          return_value={'recommendations': []}) as mocked:
+            self._service().get_recommendations(email=self.user.email)
+
+        payload = mocked.call_args.kwargs['json']
+        self.assertEqual(payload['feedback']['liked_ids'], [self.liked_id])
+        self.assertEqual(payload['feedback']['disliked_ids'], [self.disliked_id])
+
+    def test_sixpack_payload_carries_feedback(self):
+        with patch.object(self._service().__class__, '_make_request',
+                          return_value={'beers': []}) as mocked:
+            self._service().get_sixpack(email=self.user.email, budget=30)
+
+        payload = mocked.call_args.kwargs['json']
+        self.assertEqual(payload['feedback']['liked_ids'], [self.liked_id])
+
+    def test_feedback_resolved_via_untappd_username(self):
+        from recommendations.models import UntappdProfile
+        UntappdProfile.objects.create(user=self.user, username='hopper')
+
+        with patch.object(self._service().__class__, '_make_request',
+                          return_value={'recommendations': []}) as mocked:
+            self._service().get_recommendations(username='hopper')
+
+        payload = mocked.call_args.kwargs['json']
+        self.assertEqual(payload['feedback']['liked_ids'], [self.liked_id])
+
+    def test_no_feedback_key_for_an_unknown_identity(self):
+        with patch.object(self._service().__class__, '_make_request',
+                          return_value={'recommendations': []}) as mocked:
+            self._service().get_recommendations(email='nobody@example.com')
+
+        self.assertNotIn('feedback', mocked.call_args.kwargs['json'])
+
+
+class TasteProfileTaskTests(SwipeTestBase):
+
+    def test_task_writes_aggregates(self):
+        from recommendations.tasks_swipe import recompute_taste_profiles
+
+        today = timezone.localdate()
+        BeerSwipe.objects.create(
+            user=self.user, product_id='1', verdict='like', deck_date=today,
+            style='IPA', vendor='Brouwerij A', abv=Decimal('6.0'),
+        )
+        BeerSwipe.objects.create(
+            user=self.user, product_id='2', verdict='like', deck_date=today,
+            style='IPA', vendor='Brouwerij A', abv=Decimal('8.0'),
+        )
+        BeerSwipe.objects.create(
+            user=self.user, product_id='3', verdict='dislike', deck_date=today,
+            style='Stout', vendor='Brouwerij B', abv=Decimal('11.0'),
+        )
+        BeerSwipe.objects.create(
+            user=self.user, product_id='4', verdict='skip', deck_date=today,
+            style='Sour', vendor='Brouwerij C',
+        )
+
+        result = recompute_taste_profiles()
+        self.assertEqual(result['updated'], 1)
+
+        profile = UserTasteProfile.objects.get(user=self.user)
+        self.assertEqual(profile.total_likes, 2)
+        self.assertEqual(profile.total_dislikes, 1)
+        self.assertEqual(profile.total_skips, 1)
+        self.assertEqual(profile.style_affinity['IPA']['likes'], 2)
+        self.assertAlmostEqual(profile.style_affinity['IPA']['affinity'], 0.75)
+        self.assertEqual(profile.style_affinity['Stout']['dislikes'], 1)
+        self.assertAlmostEqual(profile.style_affinity['Stout']['affinity'], 1 / 3, places=3)
+        self.assertEqual(profile.style_affinity['Sour']['skips'], 1)
+        # Breweries count LIKES only
+        self.assertEqual(profile.brewery_affinity, {'Brouwerij A': 2})
+        self.assertEqual(profile.abv_pref['mean'], 7.0)
+        self.assertEqual(profile.abv_pref['p25'], 6.0)
+        self.assertEqual(profile.abv_pref['p75'], 8.0)
+        self.assertIsNotNone(profile.computed_at)
+
+    def test_task_skips_users_whose_profile_is_current(self):
+        from recommendations.tasks_swipe import recompute_taste_profiles
+
+        BeerSwipe.objects.create(
+            user=self.user, product_id='1', verdict='like',
+            deck_date=timezone.localdate(), style='IPA',
+        )
+        self.assertEqual(recompute_taste_profiles()['updated'], 1)
+        self.assertEqual(recompute_taste_profiles()['candidates'], 0)
+
+    def test_task_ignores_users_without_swipes(self):
+        from recommendations.tasks_swipe import recompute_taste_profiles
+
+        User.objects.create_user(email='quiet@example.com', password='pw12345!',
+                                 username='quiet@example.com')
+        self.assertEqual(recompute_taste_profiles()['candidates'], 0)
+
+
+class AuthenticationTests(SwipeTestBase):
+
+    def test_endpoints_require_auth(self):
+        anonymous = APIClient()
+        for method, url in (
+            ('get', '/api/recommendations/swipe/deck/'),
+            ('post', '/api/recommendations/swipe/'),
+            ('get', '/api/recommendations/swipe/liked/'),
+            ('post', '/api/recommendations/swipe/liked/cart/'),
+            ('delete', '/api/recommendations/swipe/liked/1/'),
+        ):
+            response = getattr(anonymous, method)(url)
+            self.assertIn(response.status_code, (401, 403), f"{method} {url}")

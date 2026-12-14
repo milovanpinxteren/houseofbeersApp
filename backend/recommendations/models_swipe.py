@@ -1,0 +1,262 @@
+"""
+Bierhoppen — daily beer swipe deck.
+
+Models for the Tinder-style swipe feature: the admin-editable settings
+singleton, one verdict row per (user, product), the persisted daily deck and
+the nightly-distilled taste profile.
+
+Star-imported at the end of `recommendations/models.py` (same idiom as
+`loyalty/models.py` with `models_campaigns`), so
+`from recommendations.models import BeerSwipe` works.
+"""
+
+from django.conf import settings
+from django.core.validators import MinValueValidator
+from django.db import models
+
+
+class SwipeSettings(models.Model):
+    """
+    Single admin-editable configuration row for Bierhoppen.
+
+    Lets Milo tune deck size and cooldowns (and kill the feature) without a
+    deploy. Always stored at pk=1 — use SwipeSettings.load().
+    """
+
+    deck_size = models.PositiveSmallIntegerField(
+        default=15,
+        validators=[MinValueValidator(1)],
+        help_text="How many cards a member gets per day",
+    )
+    dislike_cooldown_days = models.PositiveIntegerField(
+        default=180,
+        help_text="A disliked beer may return to the deck after this many days",
+    )
+    skip_cooldown_days = models.PositiveIntegerField(
+        default=14,
+        help_text="A skipped beer may return to the deck after this many days",
+    )
+    enabled = models.BooleanField(
+        default=True,
+        help_text="Kill switch: off hides every Bierhoppen entry point in the app",
+    )
+    excluded_product_types = models.TextField(
+        blank=True,
+        default='',
+        help_text="Comma-separated Shopify product types to keep out of the deck",
+    )
+    excluded_tags = models.TextField(
+        blank=True,
+        default='app-only,app-archived,presale',
+        help_text="Comma-separated Shopify tags to keep out of the deck",
+    )
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'recommendations_swipe_settings'
+        verbose_name = 'Bierhoppen instellingen'
+        verbose_name_plural = 'Bierhoppen instellingen'
+
+    def __str__(self):
+        state = 'aan' if self.enabled else 'uit'
+        return f"Bierhoppen ({state}): {self.deck_size} kaarten per dag"
+
+    def save(self, *args, **kwargs):
+        # Singleton: there is only ever one settings row. force_insert is
+        # dropped so even objects.create() upserts pk=1 instead of failing.
+        self.pk = 1
+        kwargs.pop('force_insert', None)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        # Never delete the singleton — switch `enabled` off instead.
+        pass
+
+    @classmethod
+    def load(cls):
+        """Get the settings row, creating it with defaults if absent."""
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+class BeerSwipe(models.Model):
+    """
+    One row per (user, product) — the latest verdict wins.
+
+    Re-swiping after a cooldown updates this row rather than appending
+    history (`times_swiped` counts how many decks the card appeared in);
+    the analytics event stream keeps the raw history.
+
+    The snapshot fields mirror `Favorite` so the liked list renders with zero
+    Shopify calls and stays meaningful if a product is ever deleted.
+    """
+
+    VERDICT_LIKE = 'like'
+    VERDICT_DISLIKE = 'dislike'
+    VERDICT_SKIP = 'skip'
+    VERDICT_CHOICES = [
+        (VERDICT_LIKE, 'Like'),
+        (VERDICT_DISLIKE, 'Dislike'),
+        (VERDICT_SKIP, 'Skip'),
+    ]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='beer_swipes',
+    )
+    product_id = models.CharField(max_length=50)  # Shopify product id, as string
+    verdict = models.CharField(max_length=10, choices=VERDICT_CHOICES)
+
+    # Snapshot of the card as served (mirrors Favorite)
+    variant_id = models.CharField(max_length=50, blank=True)
+    title = models.CharField(max_length=255, blank=True)
+    vendor = models.CharField(max_length=255, blank=True)
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    image_url = models.URLField(max_length=500, blank=True)
+    product_url = models.URLField(max_length=500, blank=True)
+    untappd_rating = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    abv = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True)
+    style = models.CharField(max_length=100, blank=True)
+
+    deck_date = models.DateField(help_text="The deck day this verdict was given")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    times_swiped = models.PositiveSmallIntegerField(default=1)
+
+    class Meta:
+        db_table = 'recommendations_beer_swipe'
+        unique_together = ['user', 'product_id']
+        ordering = ['-updated_at']
+        indexes = [
+            models.Index(fields=['user', 'verdict']),
+            models.Index(fields=['user', 'updated_at']),
+        ]
+        verbose_name = 'Bierhoppen swipe'
+        verbose_name_plural = 'Bierhoppen swipes'
+
+    def __str__(self):
+        return f"{self.user.email} - {self.title or self.product_id} ({self.verdict})"
+
+
+class SwipeDeck(models.Model):
+    """
+    The persisted deck for one (user, date).
+
+    Generated server-side on the first GET of the day and never regenerated,
+    so a refresh or reopen can't reshuffle the stack. Only ids + position are
+    stored; card data is hydrated from the rich product cache at GET time.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='swipe_decks',
+    )
+    date = models.DateField()
+    items = models.JSONField(default=list)  # [{"product_id": "123", "position": 0}, ...]
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'recommendations_swipe_deck'
+        unique_together = ['user', 'date']
+        ordering = ['-date']
+        verbose_name = 'Bierhoppen deck'
+        verbose_name_plural = 'Bierhoppen decks'
+
+    def __str__(self):
+        return f"{self.user.email} - {self.date} ({len(self.items or [])} kaarten)"
+
+    @property
+    def product_ids(self) -> list:
+        """Deck product ids in deck order."""
+        items = sorted(
+            (self.items or []),
+            key=lambda item: item.get('position', 0),
+        )
+        return [str(item.get('product_id')) for item in items if item.get('product_id')]
+
+
+class SwipeEvent(models.Model):
+    """
+    Append-only log of every swipe ACTION.
+
+    `BeerSwipe` is the latest-verdict-wins aggregate the deck and the liked
+    list read; this is the immutable raw history kept so future scoring /
+    profile logic can be recomputed from scratch. One row per action,
+    including idempotent re-posts of the same verdict on the same day
+    (dedupe happens at analysis time). Never updated, never deleted —
+    except by the user CASCADE on account deletion (GDPR).
+    """
+
+    SOURCE_DECK = 'deck'
+    SOURCE_UNLIKE = 'unlike'
+    SOURCE_CHOICES = [
+        (SOURCE_DECK, 'Deck swipe'),
+        (SOURCE_UNLIKE, 'Unlike (liked list)'),
+    ]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='swipe_events',
+    )
+    product_id = models.CharField(max_length=50)
+    verdict = models.CharField(max_length=10, choices=BeerSwipe.VERDICT_CHOICES)
+    deck_date = models.DateField()
+    # Snapshot so events stay analyzable after a product disappears
+    style = models.CharField(max_length=100, blank=True)
+    vendor = models.CharField(max_length=255, blank=True)
+    abv = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_DECK)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'recommendations_swipe_event'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', 'created_at']),
+            models.Index(fields=['product_id']),
+        ]
+        verbose_name = 'Bierhoppen swipe-event'
+        verbose_name_plural = 'Bierhoppen swipe-events'
+
+    def __str__(self):
+        return f"{self.user_id}:{self.product_id} {self.verdict} ({self.source})"
+
+
+class UserTasteProfile(models.Model):
+    """
+    Nightly distillation of a member's swipes — the reusable asset for push
+    targeting and analytics. Deck ordering does NOT read this (it computes
+    affinity live from the swipes, so in-deck learning is instant).
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='swipe_taste_profile',
+    )
+    # {style: {"likes": n, "dislikes": n, "skips": n, "affinity": 0.0-1.0}}
+    style_affinity = models.JSONField(default=dict, blank=True)
+    # {"mean": x, "p25": x, "p75": x} from liked beers' ABV, or {}
+    abv_pref = models.JSONField(default=dict, blank=True)
+    # {vendor: like_count}
+    brewery_affinity = models.JSONField(default=dict, blank=True)
+    total_likes = models.IntegerField(default=0)
+    total_dislikes = models.IntegerField(default=0)
+    total_skips = models.IntegerField(default=0)
+    computed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'recommendations_user_taste_profile'
+        verbose_name = 'Bierhoppen smaakprofiel'
+        verbose_name_plural = 'Bierhoppen smaakprofielen'
+
+    def __str__(self):
+        return (
+            f"{self.user.email}: {self.total_likes} likes / "
+            f"{self.total_dislikes} dislikes / {self.total_skips} skips"
+        )

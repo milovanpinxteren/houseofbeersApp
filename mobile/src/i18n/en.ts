@@ -909,6 +909,64 @@ export default {
     redeemHint: 'We open the shop with your code already applied.',
   },
 
+  // Bierhoppen — the daily beer swipe deck. "Bierhoppen" is the feature name
+  // and stays untranslated in both languages.
+  swipe: {
+    name: 'Bierhoppen',
+    screenTitle: 'Bierhoppen',
+    likedTitle: 'My liked beers',
+
+    // Card & controls
+    like: 'Tasty',
+    dislike: 'Not for me',
+    skip: "Don't know it",
+    stampLike: 'Tasty',
+    stampNope: 'Nope',
+    favorite: 'Save',
+    unfavorite: 'Remove from favorites',
+    share: 'Share',
+    order: 'Order',
+    checkins: '{{count}} check-ins',
+    progress: '{{position}} / {{total}}',
+    hint: 'Drag the card, or use the buttons.',
+    swipeFailed: "That didn't save — give this one another go.",
+    cartFailed: "We couldn't fill your cart. Please try again.",
+
+    // End of the deck
+    doneTitle: "That's it for today",
+    doneBody: 'You liked {{count}} beers. Put them straight in your cart.',
+    doneNoLikes: 'Nothing for you today? A fresh stack is ready tomorrow.',
+    fillCart: 'Fill my cart',
+    fillCartNote: 'We open the shop with these beers in your cart.',
+    seeYouTomorrow: 'See you tomorrow!',
+    likedLink: 'My liked beers',
+    likedShort: 'My likes',
+
+    // Entry points (Discover + Home)
+    sectionRemaining: '{{count}} beers left today',
+    sectionDoneTitle: 'Done for today ✓',
+    sectionDoneSubtitle: 'New beers waiting tomorrow',
+    promoLabel: 'New — Bierhoppen',
+    promoBody: 'Swipe through our range and learn what you like',
+
+    // Liked beers
+    likedCount: '{{count}} beers',
+    soldOut: 'Sold out',
+    unlike: 'Remove',
+    unlikeConfirm: 'Remove from your likes?',
+    unliked: 'Removed from your likes',
+    fillCartCount: 'Add {{count}} to cart',
+    likedEmptyTitle: 'No likes yet',
+    likedEmptyBody: "Swipe through today's stack and keep what looks good.",
+    likedEmptyCta: 'Start Bierhoppen',
+    likedErrorTitle: "That didn't work",
+    likedErrorBody: "We couldn't load your liked beers just now.",
+
+    // Disabled or unreachable
+    unavailableTitle: 'Bierhoppen is off right now',
+    unavailableBody: 'There is no stack ready for you at the moment. Check back later.',
+  },
+
   // Pickup RSVP (orders screen)
   pickup: {
     label: 'Pickup in Uden',

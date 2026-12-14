@@ -337,6 +337,14 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'events.tasks.check_prize_payments',
         'schedule': crontab(hour=4, minute=15),
     },
+    # Distils Bierhoppen swipes into stored UserTasteProfile rows (push
+    # targeting + analytics). Deck ordering computes affinity live, so this
+    # is never in a request path. 4:45 is free (3:00/3:30/3:45/4:00/4:15/4:30
+    # are taken).
+    'recompute-swipe-taste-profiles': {
+        'task': 'recommendations.tasks_swipe.recompute_taste_profiles',
+        'schedule': crontab(hour=4, minute=45),
+    },
 }
 
 # Web Push (VAPID)

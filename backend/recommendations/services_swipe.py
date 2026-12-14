@@ -1,0 +1,643 @@
+"""
+Bierhoppen deck composition, swipe recording and taste distillation.
+
+Everything here is local: no external calls in the request path. Card data
+comes from the rich product cache (see RICH_PRODUCT_CACHE_KEY) that the
+hourly Shopify catalogue refresh warms.
+"""
+
+import logging
+import random
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+
+from django.core.cache import cache
+from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from .models import Favorite
+from .models_swipe import BeerSwipe, SwipeDeck, SwipeEvent, SwipeSettings, UserTasteProfile
+
+logger = logging.getLogger(__name__)
+
+# Rich catalogue cache — produced by ShopifyService.get_active_products_rich()
+# and warmed by the hourly catalogue refresh task. Only purchasable products
+# are in it. This key is a contract with the producer; do not rename.
+RICH_PRODUCT_CACHE_KEY = 'recommendations:shopify_active_products_rich:v1'
+RICH_PRODUCT_CACHE_TTL = 60 * 60 * 2  # 2 hours, same semantics as the lean cache
+
+# A member with fewer than this many swipes gets the diversity lineup instead
+# of a scored deck — deck one exists to cover the style space, not to guess.
+COLD_START_SWIPES = 5
+
+# "New arrival" horizon for the novelty component / wildcard slots.
+NOVELTY_DAYS = 60
+
+# Deck composition (proportions of deck_size); exploit gets the remainder.
+EXPLORE_SHARE = 0.25
+WILDCARD_SHARE = 0.15
+
+LIKE = BeerSwipe.VERDICT_LIKE
+DISLIKE = BeerSwipe.VERDICT_DISLIKE
+SKIP = BeerSwipe.VERDICT_SKIP
+VALID_VERDICTS = {LIKE, DISLIKE, SKIP}
+
+FEEDBACK_CAP = 1000
+LIKED_LIST_CAP = 500
+
+
+# ---------------------------------------------------------------------------
+# Rich product cache
+# ---------------------------------------------------------------------------
+
+def _get_rich_products() -> list:
+    """Active, purchasable shop products with metafields (cached)."""
+    products = cache.get(RICH_PRODUCT_CACHE_KEY)
+    if products is None:
+        from users.services.shopify import ShopifyService
+        try:
+            products = ShopifyService().get_active_products_rich()
+        except Exception as exc:  # pragma: no cover - transport failure
+            logger.warning(f"Rich catalogue fetch failed: {exc}")
+            products = []
+        if products:
+            # Never cache an empty list — it usually means the fetch failed,
+            # and we'd pin the failure for the whole TTL.
+            cache.set(RICH_PRODUCT_CACHE_KEY, products, RICH_PRODUCT_CACHE_TTL)
+    return products or []
+
+
+def products_by_id() -> dict:
+    """Rich products keyed by stringified Shopify product id."""
+    return {
+        str(product.get('id')): product
+        for product in _get_rich_products()
+        if product.get('id') is not None
+    }
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+def product_style(product) -> str:
+    """Display style of a rich product (product_type is the fallback)."""
+    return (product.get('style') or product.get('product_type') or '').strip()
+
+
+def _norm(value) -> str:
+    return (value or '').strip().lower()
+
+
+def _csv_set(raw) -> set:
+    return {part.strip().lower() for part in (raw or '').split(',') if part.strip()}
+
+
+def _decimal(value):
+    if value in (None, ''):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _float(value):
+    if value in (None, ''):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp(value, low=0.0, high=1.0):
+    return max(low, min(high, value))
+
+
+def _created_ts(product) -> float:
+    """Epoch seconds of a product's created_at; 0.0 when unknown."""
+    raw = product.get('created_at')
+    if not raw:
+        return 0.0
+    parsed = parse_datetime(raw) if isinstance(raw, str) else raw
+    if parsed is None:
+        return 0.0
+    if timezone.is_naive(parsed):
+        parsed = timezone.make_aware(parsed, timezone.get_default_timezone())
+    return parsed.timestamp()
+
+
+def _quality(product) -> float:
+    """Untappd rating normalized to 0..1; missing rating is neutral."""
+    rating = _float(product.get('untappd_rating'))
+    if rating is None:
+        return 0.5
+    return _clamp((rating - 2.5) / 2.5)
+
+
+def _novelty(product, now=None) -> float:
+    ts = _created_ts(product)
+    if not ts:
+        return 0.0
+    now = now or timezone.now()
+    return 1.0 if ts >= (now - timedelta(days=NOVELTY_DAYS)).timestamp() else 0.0
+
+
+def _snapshot_from_product(product) -> dict:
+    """The BeerSwipe snapshot fields for a rich product."""
+    return {
+        'variant_id': str(product.get('variant_id') or '')[:50],
+        'title': (product.get('title') or '')[:255],
+        'vendor': (product.get('vendor') or '')[:255],
+        'price': _decimal(product.get('price')),
+        'image_url': (product.get('image_url') or '')[:500],
+        'product_url': (product.get('product_url') or '')[:500],
+        'untappd_rating': _decimal(product.get('untappd_rating')),
+        'abv': _decimal(product.get('abv')),
+        'style': product_style(product)[:100],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Taste (live, from the raw swipes)
+# ---------------------------------------------------------------------------
+
+def compute_user_taste(user) -> dict:
+    """
+    Per-style like-rate with Laplace smoothing, from one query over the
+    user's swipes. Skips are counted as observations (they tell us the style
+    was seen) but excluded from the like-rate itself.
+    """
+    styles = {}
+    totals = {LIKE: 0, DISLIKE: 0, SKIP: 0}
+
+    rows = BeerSwipe.objects.filter(user=user).values_list('style', 'verdict')
+    for style, verdict in rows:
+        key = _norm(style)
+        bucket = styles.setdefault(key, {'likes': 0, 'dislikes': 0, 'skips': 0})
+        if verdict == LIKE:
+            bucket['likes'] += 1
+        elif verdict == DISLIKE:
+            bucket['dislikes'] += 1
+        else:
+            bucket['skips'] += 1
+        if verdict in totals:
+            totals[verdict] += 1
+
+    for bucket in styles.values():
+        bucket['observations'] = bucket['likes'] + bucket['dislikes'] + bucket['skips']
+        bucket['affinity'] = (bucket['likes'] + 1) / (bucket['likes'] + bucket['dislikes'] + 2)
+
+    return {
+        'styles': styles,
+        'totals': totals,
+        'total_swipes': sum(totals.values()),
+    }
+
+
+def _affinity(product, taste) -> float:
+    bucket = taste['styles'].get(_norm(product_style(product)))
+    return bucket['affinity'] if bucket else 0.5
+
+
+def _score(product, taste, now=None) -> float:
+    return (
+        0.5 * _affinity(product, taste)
+        + 0.3 * _quality(product)
+        + 0.2 * _novelty(product, now)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Deck composition
+# ---------------------------------------------------------------------------
+
+def _candidate_pool(user, products, cfg) -> list:
+    """Rich products minus everything this member should not see today."""
+    excluded_tags = _csv_set(cfg.excluded_tags)
+    excluded_types = _csv_set(cfg.excluded_product_types)
+    now = timezone.now()
+
+    blocked = set()
+    rows = BeerSwipe.objects.filter(user=user).values_list(
+        'product_id', 'verdict', 'updated_at'
+    )
+    for product_id, verdict, updated_at in rows:
+        if verdict == LIKE:
+            # Likes never return to the deck — they live in the liked list.
+            blocked.add(str(product_id))
+        elif verdict == DISLIKE:
+            if updated_at > now - timedelta(days=cfg.dislike_cooldown_days):
+                blocked.add(str(product_id))
+        elif verdict == SKIP:
+            if updated_at > now - timedelta(days=cfg.skip_cooldown_days):
+                blocked.add(str(product_id))
+
+    favorite_variants = set(
+        Favorite.objects.filter(user=user)
+        .exclude(variant_id='')
+        .values_list('variant_id', flat=True)
+    )
+
+    pool = []
+    for product in products:
+        if product.get('id') is None:
+            continue
+        product_id = str(product['id'])
+        if product_id in blocked:
+            continue
+        tags = {_norm(tag) for tag in (product.get('tags') or [])}
+        if tags & excluded_tags:
+            continue
+        if _norm(product.get('product_type')) in excluded_types:
+            continue
+        variant_id = str(product.get('variant_id') or '')
+        if variant_id and variant_id in favorite_variants:
+            # Already a known like.
+            continue
+        pool.append(product)
+    return pool
+
+
+def _group_by_style(products) -> dict:
+    grouped = {}
+    for product in products:
+        grouped.setdefault(_norm(product_style(product)), []).append(product)
+    return grouped
+
+
+def _round_robin(style_order, by_style, picked_ids, out, limit):
+    """Take the rank-N best of each style in turn until `limit` is reached."""
+    rank = 0
+    while len(out) < limit:
+        progressed = False
+        for style in style_order:
+            if len(out) >= limit:
+                break
+            bucket = by_style.get(style) or []
+            if rank < len(bucket):
+                progressed = True
+                candidate = bucket[rank]
+                product_id = str(candidate['id'])
+                if product_id not in picked_ids:
+                    picked_ids.add(product_id)
+                    out.append(candidate)
+        if not progressed:
+            break
+        rank += 1
+    return out
+
+
+def _cold_start_pick(pool, deck_size) -> list:
+    """
+    Diversity sampler: the highest-rated beer of each style, biggest styles
+    first; second-best per style once the styles run out.
+    """
+    by_style = _group_by_style(pool)
+    for bucket in by_style.values():
+        bucket.sort(key=lambda p: (-_quality(p), str(p['id'])))
+    style_order = sorted(by_style, key=lambda s: (-len(by_style[s]), s))
+
+    picked, picked_ids = [], set()
+    _round_robin(style_order, by_style, picked_ids, picked,
+                 min(deck_size, len(pool)))
+    return picked
+
+
+def _assemble_deck(pool, taste, deck_size, user, date) -> list:
+    """~60% exploit / ~25% explore / ~15% wildcard, deduped."""
+    if deck_size <= 0 or not pool:
+        return []
+
+    now = timezone.now()
+    scored = sorted(pool, key=lambda p: (-_score(p, taste, now), str(p['id'])))
+    target = min(deck_size, len(pool))
+
+    explore_n = int(deck_size * EXPLORE_SHARE)
+    wildcard_n = int(deck_size * WILDCARD_SHARE)
+    exploit_n = deck_size - explore_n - wildcard_n  # remainder goes to exploit
+
+    picked, picked_ids = [], set()
+
+    def add(product, limit):
+        product_id = str(product['id'])
+        if len(picked) >= limit or product_id in picked_ids:
+            return
+        picked_ids.add(product_id)
+        picked.append(product)
+
+    # 1. Exploit — best scored
+    for product in scored:
+        if len(picked) >= min(exploit_n, target):
+            break
+        add(product, target)
+
+    # 2. Explore — styles this member has the fewest observations for,
+    #    highest-quality candidate per style, distinct styles first.
+    remaining = [p for p in scored if str(p['id']) not in picked_ids]
+    by_style = _group_by_style(remaining)
+    for bucket in by_style.values():
+        bucket.sort(key=lambda p: (-_quality(p), str(p['id'])))
+    style_order = sorted(
+        by_style,
+        key=lambda s: (taste['styles'].get(s, {}).get('observations', 0), s),
+    )
+    _round_robin(style_order, by_style, picked_ids, picked,
+                 min(len(picked) + explore_n, target))
+
+    # 3. Wildcard — new arrivals first, then deterministic random.
+    remaining = [p for p in scored if str(p['id']) not in picked_ids]
+    arrivals = sorted(
+        (p for p in remaining if _novelty(p, now)),
+        key=lambda p: (-_created_ts(p), str(p['id'])),
+    )
+    for product in arrivals:
+        if len(picked) >= target:
+            break
+        add(product, target)
+
+    if len(picked) < target:
+        rest = [p for p in scored if str(p['id']) not in picked_ids]
+        random.Random(f"wild:{user.id}:{date.isoformat()}").shuffle(rest)
+        for product in rest:
+            if len(picked) >= target:
+                break
+            add(product, target)
+
+    return picked
+
+
+def _order_deck(cards, user, date) -> list:
+    """
+    Deterministic shuffle (stable per user+day, but doesn't look sorted by
+    score), then one best-effort pass pulling adjacent same-style cards apart.
+    """
+    cards = list(cards)
+    random.Random(f"{user.id}:{date.isoformat()}").shuffle(cards)
+
+    for i in range(1, len(cards)):
+        if _norm(product_style(cards[i])) != _norm(product_style(cards[i - 1])):
+            continue
+        previous = _norm(product_style(cards[i - 1]))
+        for j in range(i + 1, len(cards)):
+            if _norm(product_style(cards[j])) == previous:
+                continue
+            # Don't create a new clash at j.
+            if j + 1 < len(cards) and _norm(product_style(cards[j + 1])) == _norm(product_style(cards[i])):
+                continue
+            cards[i], cards[j] = cards[j], cards[i]
+            break
+    return cards
+
+
+def get_or_create_deck(user, date=None) -> SwipeDeck:
+    """
+    Today's deck for this member — generated once and persisted, so a
+    refresh never reshuffles it.
+    """
+    date = date or timezone.localdate()
+
+    existing = SwipeDeck.objects.filter(user=user, date=date).first()
+    if existing:
+        return existing
+
+    cfg = SwipeSettings.load()
+    pool = _candidate_pool(user, _get_rich_products(), cfg)
+    taste = compute_user_taste(user)
+
+    if taste['total_swipes'] < COLD_START_SWIPES:
+        picked = _cold_start_pick(pool, cfg.deck_size)
+    else:
+        picked = _assemble_deck(pool, taste, cfg.deck_size, user, date)
+
+    picked = _order_deck(picked, user, date)
+    items = [
+        {'product_id': str(product['id']), 'position': index}
+        for index, product in enumerate(picked)
+    ]
+
+    deck, _created = SwipeDeck.objects.get_or_create(
+        user=user, date=date, defaults={'items': items}
+    )
+    return deck
+
+
+# ---------------------------------------------------------------------------
+# Recording swipes
+# ---------------------------------------------------------------------------
+
+def deck_state(user, deck, cached=None):
+    """
+    (remaining_count, completed) for a deck, plus the swiped ids.
+
+    Deck entries that vanished from the catalogue (sold out overnight) are
+    dropped: they are not servable, so they must not keep the deck open.
+    """
+    cached = products_by_id() if cached is None else cached
+    deck_ids = deck.product_ids
+    swiped = set(
+        BeerSwipe.objects.filter(
+            user=user, product_id__in=deck_ids, deck_date=deck.date
+        ).values_list('product_id', flat=True)
+    )
+    remaining = [
+        product_id for product_id in deck_ids
+        if product_id not in swiped and product_id in cached
+    ]
+    return remaining, swiped
+
+
+def _maybe_complete(deck, remaining) -> bool:
+    if remaining or not (deck.items or []):
+        return bool(deck.completed_at)
+    if not deck.completed_at:
+        deck.completed_at = timezone.now()
+        deck.save(update_fields=['completed_at'])
+    return True
+
+
+def record_swipe(user, product_id, verdict, date=None):
+    """
+    Record one verdict. The product must be in today's deck.
+
+    Returns (remaining_count, completed).
+    Raises ValueError for an unknown verdict or a product that isn't in
+    today's deck (the view turns that into a 400).
+    """
+    product_id = str(product_id)
+    if verdict not in VALID_VERDICTS:
+        raise ValueError(f"Unknown verdict: {verdict}")
+
+    today = date or timezone.localdate()
+    deck = get_or_create_deck(user, today)
+    if product_id not in deck.product_ids:
+        raise ValueError("Product is not in today's deck")
+
+    cached = products_by_id()
+    product = cached.get(product_id)
+    snapshot = _snapshot_from_product(product) if product else {}
+
+    with transaction.atomic():
+        swipe = BeerSwipe.objects.filter(user=user, product_id=product_id).first()
+        if swipe is None:
+            swipe = BeerSwipe.objects.create(
+                user=user,
+                product_id=product_id,
+                verdict=verdict,
+                deck_date=today,
+                **snapshot,
+            )
+        else:
+            swipe.verdict = verdict
+            for field, value in snapshot.items():
+                setattr(swipe, field, value)
+            if swipe.deck_date != today:
+                # A new deck day for this card — count the extra appearance.
+                swipe.times_swiped += 1
+                swipe.deck_date = today
+            swipe.save()
+
+        _append_event(swipe, verdict, today, SwipeEvent.SOURCE_DECK)
+
+    remaining, _swiped = deck_state(user, deck, cached)
+    completed = _maybe_complete(deck, remaining)
+    return len(remaining), completed
+
+
+def _append_event(swipe, verdict, deck_date, source):
+    """Append-only raw history. Never raises into the swipe path."""
+    try:
+        SwipeEvent.objects.create(
+            user_id=swipe.user_id,
+            product_id=swipe.product_id,
+            verdict=verdict,
+            deck_date=deck_date,
+            style=swipe.style or '',
+            vendor=swipe.vendor or '',
+            abv=swipe.abv,
+            source=source,
+        )
+    except Exception as exc:  # pragma: no cover - log only, never break a swipe
+        logger.warning(f"Failed to append SwipeEvent for {swipe.product_id}: {exc}")
+
+
+def unlike(user, product_id):
+    """
+    "Unlike" from the liked list: the row flips to `skip` so the beer may
+    return to the deck after the skip cooldown. Returns the row, or None
+    when the member has no like for that product.
+    """
+    product_id = str(product_id)
+    swipe = BeerSwipe.objects.filter(
+        user=user, product_id=product_id, verdict=LIKE
+    ).first()
+    if swipe is None:
+        return None
+
+    swipe.verdict = SKIP
+    swipe.save(update_fields=['verdict', 'updated_at'])
+    _append_event(swipe, SKIP, swipe.deck_date, SwipeEvent.SOURCE_UNLIKE)
+    return swipe
+
+
+# ---------------------------------------------------------------------------
+# Taste profile (nightly distillation)
+# ---------------------------------------------------------------------------
+
+def _percentile(values, fraction) -> float:
+    """Nearest-rank percentile over a sorted list of floats."""
+    if not values:
+        return 0.0
+    index = int(round(fraction * (len(values) - 1)))
+    return float(values[min(max(index, 0), len(values) - 1)])
+
+
+def recompute_taste_profile(user) -> UserTasteProfile:
+    """Distil ALL of a member's swipes into their stored taste profile."""
+    style_affinity = {}
+    brewery_affinity = {}
+    liked_abv = []
+    totals = {LIKE: 0, DISLIKE: 0, SKIP: 0}
+
+    rows = BeerSwipe.objects.filter(user=user).values_list(
+        'style', 'verdict', 'abv', 'vendor'
+    )
+    for style, verdict, abv, vendor in rows:
+        key = (style or '').strip() or 'onbekend'
+        bucket = style_affinity.setdefault(
+            key, {'likes': 0, 'dislikes': 0, 'skips': 0, 'affinity': 0.5}
+        )
+        if verdict == LIKE:
+            bucket['likes'] += 1
+            totals[LIKE] += 1
+            if vendor:
+                brewery_affinity[vendor] = brewery_affinity.get(vendor, 0) + 1
+            if abv is not None:
+                liked_abv.append(float(abv))
+        elif verdict == DISLIKE:
+            bucket['dislikes'] += 1
+            totals[DISLIKE] += 1
+        elif verdict == SKIP:
+            bucket['skips'] += 1
+            totals[SKIP] += 1
+
+    for bucket in style_affinity.values():
+        bucket['affinity'] = round(
+            (bucket['likes'] + 1) / (bucket['likes'] + bucket['dislikes'] + 2), 4
+        )
+
+    abv_pref = {}
+    if liked_abv:
+        liked_abv.sort()
+        abv_pref = {
+            'mean': round(sum(liked_abv) / len(liked_abv), 2),
+            'p25': round(_percentile(liked_abv, 0.25), 2),
+            'p75': round(_percentile(liked_abv, 0.75), 2),
+        }
+
+    profile, _created = UserTasteProfile.objects.update_or_create(
+        user=user,
+        defaults={
+            'style_affinity': style_affinity,
+            'abv_pref': abv_pref,
+            'brewery_affinity': brewery_affinity,
+            'total_likes': totals[LIKE],
+            'total_dislikes': totals[DISLIKE],
+            'total_skips': totals[SKIP],
+            'computed_at': timezone.now(),
+        },
+    )
+    return profile
+
+
+# ---------------------------------------------------------------------------
+# Recommender feedback
+# ---------------------------------------------------------------------------
+
+def get_feedback_payload(user):
+    """
+    `{liked_ids, disliked_ids, skipped_ids}` for the stateless recommender,
+    most recent first, each list capped at FEEDBACK_CAP. None when the
+    member hasn't swiped yet (so we don't send an empty object).
+    """
+    if user is None or not getattr(user, 'pk', None):
+        return None
+
+    payload = {'liked_ids': [], 'disliked_ids': [], 'skipped_ids': []}
+    key = {LIKE: 'liked_ids', DISLIKE: 'disliked_ids', SKIP: 'skipped_ids'}
+
+    rows = (
+        BeerSwipe.objects.filter(user=user)
+        .order_by('-updated_at')
+        .values_list('product_id', 'verdict')
+    )
+    found = False
+    for product_id, verdict in rows.iterator():
+        found = True
+        bucket = key.get(verdict)
+        if bucket and len(payload[bucket]) < FEEDBACK_CAP:
+            payload[bucket].append(str(product_id))
+
+    return payload if found else None

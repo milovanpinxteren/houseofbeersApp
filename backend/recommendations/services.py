@@ -39,6 +39,65 @@ RECOMMENDER_API_URL = getattr(
 )
 
 
+def _resolve_user(email: str = None, username: str = None):
+    """
+    Find the app user behind a recommender call.
+
+    The recommender is identified by email (Shopify profile) or Untappd
+    username; the views construct this service without a user object, so the
+    Bierhoppen feedback payload is looked up from that identity. Email match
+    is exact-first on purpose — there are unmerged case-duplicate account
+    pairs, and an ambiguous case-insensitive match must not pick one at
+    random.
+    """
+    try:
+        from django.contrib.auth import get_user_model
+
+        if username:
+            from .models import UntappdProfile
+            profile = (
+                UntappdProfile.objects
+                .filter(username__iexact=username)
+                .select_related('user')
+                .first()
+            )
+            if profile:
+                return profile.user
+
+        if email:
+            User = get_user_model()
+            user = User.objects.filter(email=email).first()
+            if user:
+                return user
+            matches = list(User.objects.filter(email__iexact=email)[:2])
+            if len(matches) == 1:
+                return matches[0]
+    except Exception as exc:  # pragma: no cover - identity lookup is best effort
+        logger.warning(f"Could not resolve user for recommender feedback: {exc}")
+    return None
+
+
+def _attach_feedback(payload: dict, user=None, email: str = None, username: str = None):
+    """
+    Attach the caller's swipe feedback (`{liked_ids, disliked_ids,
+    skipped_ids}`) to a recommender payload.
+
+    The recommender is stateless and tolerates unknown keys, so sending this
+    is deploy-order-safe. Never raises: a feedback problem must not break
+    recommendations.
+    """
+    try:
+        from .services_swipe import get_feedback_payload
+
+        swipe_user = user or _resolve_user(email=email, username=username)
+        feedback = get_feedback_payload(swipe_user) if swipe_user else None
+        if feedback:
+            payload['feedback'] = feedback
+    except Exception as exc:
+        logger.warning(f"Could not attach swipe feedback: {exc}")
+    return payload
+
+
 class RecommendationService:
     """Proxy service for the Beer Recommender API."""
 
@@ -89,7 +148,8 @@ class RecommendationService:
         username: str = None,
         limit: int = 10,
         price_max: float = None,
-        style_filter: str = None
+        style_filter: str = None,
+        user=None,
     ) -> dict:
         """
         Get beer recommendations for a user.
@@ -119,6 +179,8 @@ class RecommendationService:
         if style_filter:
             payload['style_filter'] = style_filter
 
+        _attach_feedback(payload, user=user, email=email, username=username)
+
         return self._make_request('POST', '/recommendations/', json=payload)
 
     def get_sixpack(
@@ -134,6 +196,7 @@ class RecommendationService:
         locked: list = None,
         exclude: list = None,
         force_refresh: bool = False,
+        user=None,
     ) -> dict:
         """
         Build a personalized sixpack.
@@ -159,6 +222,8 @@ class RecommendationService:
             payload['username'] = username
         if max_abv is not None:
             payload['max_abv'] = float(max_abv)
+
+        _attach_feedback(payload, user=user, email=email, username=username)
 
         return self._make_request('POST', '/sixpack/', json=payload)
 

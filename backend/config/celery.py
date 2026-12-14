@@ -6,3 +6,6 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 app = Celery('houseofbeers')
 app.config_from_object('django.conf:settings', namespace='CELERY')
 app.autodiscover_tasks()
+# Bierhoppen tasks live in recommendations/tasks_swipe.py (kept out of the
+# app's tasks.py); the default autodiscover only looks at `tasks`.
+app.autodiscover_tasks(related_name='tasks_swipe')

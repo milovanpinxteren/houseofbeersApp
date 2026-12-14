@@ -24,6 +24,7 @@ import { getLoyaltySummary, LoyaltySummary } from '../../src/api/loyalty';
 import { getOrders } from '../../src/api/orders';
 import IOSInstallPrompt from '../../src/components/IOSInstallPrompt';
 import { RaffleSection } from '../../src/components/RaffleCard';
+import { BierhoppenSection } from '../../src/components/BierhoppenSection';
 import { LinkStatusCard } from '../../src/components/LinkStatusCard';
 import { WHATSAPP_COMMUNITY_URL } from '../../src/constants/community';
 
@@ -263,6 +264,12 @@ export default function HomeScreen() {
           {/* Only the "your draw happened, watch the reveal" alert — Home
               stays calm; open raffles live on Loyalty, acties on Ontdek */}
           <RaffleSection language={language} refreshSignal={raffleRefresh} variant="alert" />
+
+          {/* Temporary launch promo for Bierhoppen; its permanent home is
+              Ontdek. One compact line, placed after the raffle alert so it
+              never competes with something the member must act on. Renders
+              nothing when the feature is off. */}
+          <BierhoppenSection variant="promo" refreshSignal={raffleRefresh} />
 
           {/* Events */}
           {events.length > 0 && (

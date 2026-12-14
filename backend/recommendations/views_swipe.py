@@ -1,0 +1,303 @@
+"""
+Bierhoppen API — the daily swipe deck, verdicts and the liked-beers list.
+
+Every response is a JSON 200 with a body (the mobile apiFetch always calls
+response.json(), so a 204/empty body would throw there).
+"""
+
+import logging
+
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from analytics.tracker import track
+
+from .models import Favorite
+from .models_swipe import BeerSwipe, SwipeDeck, SwipeSettings
+from .services_swipe import (
+    LIKED_LIST_CAP,
+    VALID_VERDICTS,
+    deck_state,
+    get_or_create_deck,
+    product_style,
+    products_by_id,
+    record_swipe,
+    unlike,
+)
+# Same storefront base as the favorites/app-shop cart builders.
+from .views import SHOP_BASE_URL
+
+logger = logging.getLogger(__name__)
+
+# attributes[source] tags the resulting Shopify order as Bierhoppen-originated
+CART_SOURCE = 'app-bierhoppen'
+
+
+def _cart_url(variant_id) -> str:
+    variant_id = str(variant_id or '')
+    if not variant_id:
+        return None
+    return f"{SHOP_BASE_URL}/cart/{variant_id}:1?attributes[source]={CART_SOURCE}"
+
+
+def _favorite_variants(user) -> set:
+    return set(
+        Favorite.objects.filter(user=user)
+        .exclude(variant_id='')
+        .values_list('variant_id', flat=True)
+    )
+
+
+def _card(product, favorite_variants) -> dict:
+    """The rich card the swipe screen renders."""
+    variant_id = str(product.get('variant_id') or '')
+    return {
+        'product_id': str(product.get('id')),
+        'variant_id': variant_id,
+        'title': product.get('title') or '',
+        'vendor': product.get('vendor') or '',
+        'style': product_style(product),
+        'abv': product.get('abv'),
+        'untappd_rating': product.get('untappd_rating'),
+        'untappd_checkins': product.get('untappd_checkins'),
+        'price': product.get('price'),
+        'image_url': product.get('image_url') or '',
+        'description': product.get('description') or '',
+        'product_url': product.get('product_url') or '',
+        'country': product.get('country'),
+        'volume': product.get('volume'),
+        'cart_url': _cart_url(variant_id),
+        'is_favorite': bool(variant_id) and variant_id in favorite_variants,
+    }
+
+
+def _card_from_swipe(swipe, favorite_variants) -> dict:
+    """Fallback card from the stored snapshot (product no longer cached)."""
+    variant_id = swipe.variant_id or ''
+    return {
+        'product_id': swipe.product_id,
+        'variant_id': variant_id,
+        'title': swipe.title,
+        'vendor': swipe.vendor,
+        'style': swipe.style,
+        'abv': float(swipe.abv) if swipe.abv is not None else None,
+        'untappd_rating': float(swipe.untappd_rating) if swipe.untappd_rating is not None else None,
+        'untappd_checkins': None,
+        'price': str(swipe.price) if swipe.price is not None else None,
+        'image_url': swipe.image_url,
+        'description': '',
+        'product_url': swipe.product_url,
+        'country': None,
+        'volume': None,
+        'cart_url': None,  # not in the catalogue any more — not orderable
+        'is_favorite': bool(variant_id) and variant_id in favorite_variants,
+    }
+
+
+class SwipeDeckView(APIView):
+    """Today's deck: generated and persisted on the first call of the day."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        cfg = SwipeSettings.load()
+        if not cfg.enabled:
+            # Kill switch: the app hides every Bierhoppen entry point.
+            return Response({'enabled': False})
+
+        user = request.user
+        deck = get_or_create_deck(user)
+        cached = products_by_id()
+        remaining, swiped = deck_state(user, deck, cached)
+
+        favorite_variants = _favorite_variants(user)
+        cards = [
+            _card(cached[product_id], favorite_variants)
+            for product_id in remaining
+        ]
+
+        liked_today = []
+        liked_rows = BeerSwipe.objects.filter(
+            user=user, verdict=BeerSwipe.VERDICT_LIKE, deck_date=deck.date
+        ).order_by('-updated_at')
+        for swipe in liked_rows:
+            product = cached.get(swipe.product_id)
+            liked_today.append(
+                _card(product, favorite_variants) if product
+                else _card_from_swipe(swipe, favorite_variants)
+            )
+
+        return Response({
+            'enabled': True,
+            'date': deck.date.isoformat(),
+            'deck_size': cfg.deck_size,
+            'swiped_today': len(swiped),
+            'remaining': len(remaining),
+            'completed': bool(deck.completed_at),
+            'cards': cards,
+            'liked_today': liked_today,
+        })
+
+
+class SwipeView(APIView):
+    """Record one verdict for a card in today's deck."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        product_id = str(request.data.get('product_id') or '').strip()
+        verdict = str(request.data.get('verdict') or '').strip().lower()
+
+        if not product_id:
+            return Response(
+                {'error': 'product_id is required'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if verdict not in VALID_VERDICTS:
+            return Response(
+                {'error': f"verdict must be one of {sorted(VALID_VERDICTS)}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Read before recording so the completion event fires once, not on
+        # every re-post of a card in an already-finished deck.
+        today = timezone.localdate()
+        was_completed = SwipeDeck.objects.filter(
+            user=request.user, date=today, completed_at__isnull=False
+        ).exists()
+
+        try:
+            remaining, completed = record_swipe(request.user, product_id, verdict)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        track('bierhoppen_swipe', user=request.user,
+              product_id=product_id, verdict=verdict)
+        if completed and not was_completed:
+            track('bierhoppen_deck_completed', user=request.user,
+                  date=today.isoformat())
+
+        return Response({
+            'recorded': True,
+            'remaining': remaining,
+            'completed': completed,
+        })
+
+
+class SwipeLikedView(APIView):
+    """The member's liked beers, newest first."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        cached = products_by_id()
+        favorite_variants = _favorite_variants(user)
+
+        swipes = BeerSwipe.objects.filter(
+            user=user, verdict=BeerSwipe.VERDICT_LIKE
+        ).order_by('-updated_at')[:LIKED_LIST_CAP]
+
+        beers = []
+        for swipe in swipes:
+            product = cached.get(swipe.product_id)
+            buyable = product is not None
+            variant_id = (
+                str(product.get('variant_id') or '') if buyable else swipe.variant_id
+            )
+            beers.append({
+                'product_id': swipe.product_id,
+                'variant_id': variant_id,
+                'title': swipe.title,
+                'vendor': swipe.vendor,
+                'style': swipe.style,
+                'price': str(swipe.price) if swipe.price is not None else None,
+                'image_url': swipe.image_url,
+                'product_url': swipe.product_url,
+                'untappd_rating': (
+                    float(swipe.untappd_rating) if swipe.untappd_rating is not None else None
+                ),
+                'abv': float(swipe.abv) if swipe.abv is not None else None,
+                # Catalogue-only extras: null once the product is gone, the
+                # snapshot deliberately doesn't carry them.
+                'untappd_checkins': product.get('untappd_checkins') if buyable else None,
+                'country': product.get('country') if buyable else None,
+                'volume': product.get('volume') if buyable else None,
+                'liked_at': swipe.updated_at.isoformat(),
+                'buyable': buyable,
+                'cart_url': _cart_url(variant_id) if buyable else None,
+                'is_favorite': bool(variant_id) and variant_id in favorite_variants,
+            })
+
+        return Response({'count': len(beers), 'beers': beers})
+
+
+class SwipeLikedCartView(APIView):
+    """One multi-variant cart permalink for a selection of liked beers."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        raw_ids = request.data.get('product_ids') or []
+        if not isinstance(raw_ids, list):
+            return Response(
+                {'error': 'product_ids must be a list'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        product_ids = [str(value) for value in raw_ids if str(value).strip()]
+        if not product_ids:
+            return Response(
+                {'error': 'product_ids is required'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        cached = products_by_id()
+        swipes = BeerSwipe.objects.filter(
+            user=request.user,
+            verdict=BeerSwipe.VERDICT_LIKE,
+            product_id__in=product_ids,
+        ).order_by('-updated_at')
+
+        variant_ids = []
+        for swipe in swipes:
+            product = cached.get(swipe.product_id)
+            if not product:
+                continue  # not buyable any more
+            variant_id = str(product.get('variant_id') or '')
+            if variant_id and variant_id not in variant_ids:
+                variant_ids.append(variant_id)
+
+        if not variant_ids:
+            return Response(
+                {'error': 'No buyable liked beers in the selection'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        cart_path = ','.join(f"{variant_id}:1" for variant_id in variant_ids)
+        cart_url = f"{SHOP_BASE_URL}/cart/{cart_path}?attributes[source]={CART_SOURCE}"
+
+        track('cart_link', user=request.user, item_count=len(variant_ids),
+              source=CART_SOURCE)
+
+        return Response({
+            'cart_url': cart_url,
+            'item_count': len(variant_ids),
+        })
+
+
+class SwipeLikedDetailView(APIView):
+    """Unlike: the row flips to `skip` so the beer may return after cooldown."""
+
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, product_id):
+        swipe = unlike(request.user, product_id)
+        if swipe is None:
+            return Response(
+                {'error': 'No like found for this product'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response({'removed': True})

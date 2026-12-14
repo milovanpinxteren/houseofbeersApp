@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import views, views_swipe
 
 urlpatterns = [
     # Recommendations
@@ -23,4 +23,12 @@ urlpatterns = [
     path('favorites/<int:favorite_id>/', views.FavoriteDetailView.as_view(), name='favorite-detail'),
     path('favorites/cart/', views.FavoritesCartLinkView.as_view(), name='favorites-cart'),
     path('favorites/cart/selected/', views.FavoritesSelectedCartLinkView.as_view(), name='favorites-cart-selected'),
+
+    # Bierhoppen (daily beer swipe deck). `swipe/liked/cart/` must stay above
+    # the <product_id> route, otherwise "cart" is read as a product id.
+    path('swipe/deck/', views_swipe.SwipeDeckView.as_view(), name='swipe-deck'),
+    path('swipe/', views_swipe.SwipeView.as_view(), name='swipe'),
+    path('swipe/liked/', views_swipe.SwipeLikedView.as_view(), name='swipe-liked'),
+    path('swipe/liked/cart/', views_swipe.SwipeLikedCartView.as_view(), name='swipe-liked-cart'),
+    path('swipe/liked/<str:product_id>/', views_swipe.SwipeLikedDetailView.as_view(), name='swipe-liked-detail'),
 ]

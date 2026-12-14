@@ -916,6 +916,64 @@ export default {
     redeemHint: 'We openen de winkel met je code al toegepast.',
   },
 
+  // Bierhoppen — het dagelijkse bier-swipestapeltje. "Bierhoppen" is de naam
+  // van de feature en blijft in beide talen onvertaald.
+  swipe: {
+    name: 'Bierhoppen',
+    screenTitle: 'Bierhoppen',
+    likedTitle: 'Mijn gelikete bieren',
+
+    // Kaart & bediening
+    like: 'Lekker',
+    dislike: 'Niets voor mij',
+    skip: 'Ken ik niet',
+    stampLike: 'Lekker',
+    stampNope: 'Nee',
+    favorite: 'Bewaar',
+    unfavorite: 'Uit favorieten halen',
+    share: 'Deel',
+    order: 'Bestellen',
+    checkins: '{{count}} check-ins',
+    progress: '{{position}} / {{total}}',
+    hint: 'Sleep de kaart, of gebruik de knoppen.',
+    swipeFailed: 'Opslaan lukte niet — probeer deze nog eens.',
+    cartFailed: 'De winkelwagen vullen lukte niet. Probeer het opnieuw.',
+
+    // Einde van het stapeltje
+    doneTitle: "Dat was 'm voor vandaag",
+    doneBody: 'Je vond {{count}} bieren lekker. Zet ze meteen in je winkelwagen.',
+    doneNoLikes: 'Niets ertussen vandaag? Morgen staat er een nieuw stapeltje klaar.',
+    fillCart: 'Zet in winkelwagen',
+    fillCartNote: 'We openen de webshop met deze bieren in je winkelwagen.',
+    seeYouTomorrow: 'Tot morgen!',
+    likedLink: 'Mijn gelikete bieren',
+    likedShort: 'Mijn likes',
+
+    // Instappunten (Ontdek + Home)
+    sectionRemaining: 'Nog {{count}} bieren vandaag',
+    sectionDoneTitle: 'Klaar voor vandaag ✓',
+    sectionDoneSubtitle: 'Morgen staan er weer nieuwe klaar',
+    promoLabel: 'Nieuw — Bierhoppen',
+    promoBody: 'Swipe door ons assortiment en leer wat jij lekker vindt',
+
+    // Gelikete bieren
+    likedCount: '{{count}} bieren',
+    soldOut: 'Uitverkocht',
+    unlike: 'Verwijderen',
+    unlikeConfirm: 'Uit je likes halen?',
+    unliked: 'Uit je likes gehaald',
+    fillCartCount: 'Zet {{count}} in winkelwagen',
+    likedEmptyTitle: 'Nog geen likes',
+    likedEmptyBody: 'Swipe door het stapeltje van vandaag en bewaar wat je lekker lijkt.',
+    likedEmptyCta: 'Start met Bierhoppen',
+    likedErrorTitle: 'Niet gelukt',
+    likedErrorBody: 'We konden je gelikete bieren even niet ophalen.',
+
+    // Uitgeschakeld of onbereikbaar
+    unavailableTitle: 'Bierhoppen is er even niet',
+    unavailableBody: 'Er staat nu geen stapeltje voor je klaar. Probeer het later nog eens.',
+  },
+
   // Ophaal-RSVP (bestellingenscherm)
   pickup: {
     label: 'Afhalen in Uden',

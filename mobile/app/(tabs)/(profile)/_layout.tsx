@@ -17,6 +17,8 @@ const FALLBACK: Record<string, string> = {
   'random-beer': '/(tabs)/ontdek',
   sixpack: '/(tabs)/ontdek',
   'app-shop': '/(tabs)/ontdek',
+  bierhoppen: '/(tabs)/ontdek',
+  'bierhoppen-liked': '/(tabs)/ontdek',
   'raffle/[id]': '/(tabs)/loyalty',
 };
 
@@ -34,6 +36,11 @@ export default function ProfileStackLayout() {
       <Stack.Screen name="favorites" options={{ title: t('profile.favorites') }} />
       <Stack.Screen name="random-beer" options={{ title: t('randomBeer.title') }} />
       <Stack.Screen name="sixpack" options={{ title: t('sixpack.title') }} />
+      <Stack.Screen name="bierhoppen" options={{ title: t('swipe.screenTitle') }} />
+      <Stack.Screen
+        name="bierhoppen-liked"
+        options={{ title: t('swipe.likedTitle') }}
+      />
       <Stack.Screen name="orders" options={{ title: t('profile.orders') }} />
       <Stack.Screen name="connect-untappd" options={{ title: t('screenTitles.connectUntappd') }} />
       <Stack.Screen name="raffle/[id]" options={{ title: t('raffle.screenTitle') }} />

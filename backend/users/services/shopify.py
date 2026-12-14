@@ -30,6 +30,12 @@ COMBINES_WITH_ALL = {
     'shippingDiscounts': True,
 }
 
+# Base storefront URL for building product permalinks. Same literal used by
+# loyalty/services/discounts.py and recommendations/views.py — there is no
+# shared settings constant for it, so this mirrors those rather than
+# inventing a new source of truth.
+SHOP_BASE_URL = 'https://houseofbeers.nl'
+
 
 class ShopifyService:
     """Service for interacting with Shopify Admin API."""
@@ -1356,6 +1362,227 @@ class ShopifyService:
             # Future delivery date = pre-order; the app labels the card
             'estimated_delivery_date': eta,
         }
+
+    @staticmethod
+    def _rich_variant_purchasable(variant: dict) -> bool:
+        """
+        GraphQL-field equivalent of `_variant_available()` (the REST
+        purchasability check used by get_active_products()): untracked
+        inventory, or inventory_policy CONTINUE, or quantity > 0. GraphQL has
+        no direct analogue of REST's `inventory_management` string — the
+        equivalent signal is `inventoryItem.tracked` (False = untracked =
+        always purchasable, mirroring a falsy inventory_management).
+        """
+        tracked = (variant.get('inventoryItem') or {}).get('tracked')
+        if not tracked:
+            return True
+        if (variant.get('inventoryPolicy') or '').upper() == 'CONTINUE':
+            return True
+        return (variant.get('inventoryQuantity') or 0) > 0
+
+    @staticmethod
+    def _parse_rich_product(node: dict) -> Optional[dict]:
+        """
+        Parse one GraphQL product node (from get_active_products_rich) into
+        the Bierhoppen swipe-feature dict, or None when the product has no
+        purchasable variant.
+
+        Metafield parsing mirrors `_parse_app_only_product` exactly — that
+        method is the ground truth for this store's `custom` metafield
+        contract (legacy JSON `untappd_score` falling back to plain-decimal
+        `untappd_rating`, JSON `untappd_link.url`, `untappd_checkins`,
+        `soort_bier`, `alcoholpercentage`, `land_van_herkomst`, `inhoud`).
+        """
+        import json as _json
+
+        variant_edges = (node.get('variants') or {}).get('edges') or []
+        variant = None
+        for v_edge in variant_edges:
+            v = v_edge['node']
+            if ShopifyService._rich_variant_purchasable(v):
+                variant = v
+                break
+        if not variant:
+            return None
+
+        metafields = {}
+        for m_edge in (node.get('metafields') or {}).get('edges') or []:
+            m = m_edge['node']
+            metafields[m['key']] = m['value']
+
+        def _mf_json(key):
+            raw = metafields.get(key)
+            if not raw:
+                return None
+            try:
+                return _json.loads(raw)
+            except (ValueError, TypeError):
+                return None
+
+        rating = None
+        score = _mf_json('untappd_score')
+        if isinstance(score, dict):
+            try:
+                rating = float(score.get('value'))
+            except (TypeError, ValueError):
+                rating = None
+        if rating is None and metafields.get('untappd_rating'):
+            try:
+                rating = float(metafields['untappd_rating'])
+            except (TypeError, ValueError):
+                rating = None
+
+        untappd_link = _mf_json('untappd_link')
+        untappd_url = untappd_link.get('url') if isinstance(untappd_link, dict) else None
+
+        checkins = None
+        if metafields.get('untappd_checkins'):
+            try:
+                checkins = int(metafields['untappd_checkins'])
+            except (TypeError, ValueError):
+                checkins = None
+
+        abv = None
+        raw_abv = metafields.get('alcoholpercentage')
+        if raw_abv:
+            try:
+                abv = float(str(raw_abv).replace(',', '.'))
+            except (TypeError, ValueError):
+                abv = None
+
+        product_type = (node.get('productType') or '').strip()
+        style = metafields.get('soort_bier') or product_type or ''
+
+        tags = [
+            tag.strip().lower()
+            for tag in (node.get('tags') or [])
+            if tag and tag.strip()
+        ]
+
+        image = node.get('featuredImage') or {}
+        handle = node.get('handle') or ''
+
+        # Plain-text description, stripped and capped — this feed is a swipe
+        # card, not a product page; 300 chars keeps payload size sane across
+        # the whole catalog.
+        description = (node.get('description') or '').strip()
+        if len(description) > 300:
+            description = description[:300].rstrip() + '...'
+
+        legacy_id = node.get('legacyResourceId')
+        try:
+            product_id = int(legacy_id)
+        except (TypeError, ValueError):
+            product_id = legacy_id
+
+        return {
+            'id': product_id,
+            'title': node.get('title') or '',
+            'vendor': node.get('vendor') or '',
+            'product_type': product_type,
+            'style': style,
+            'tags': tags,
+            'price': variant.get('price'),
+            'variant_id': str(variant.get('legacyResourceId') or ''),
+            'image_url': image.get('url') or '',
+            'handle': handle,
+            'product_url': f"{SHOP_BASE_URL}/products/{handle}",
+            'created_at': node.get('createdAt') or '',
+            'abv': abv,
+            'untappd_rating': rating,
+            'untappd_checkins': checkins,
+            'untappd_url': untappd_url,
+            'country': metafields.get('land_van_herkomst') or None,
+            'volume': metafields.get('inhoud') or None,
+            'description': description,
+            'inventory': variant.get('inventoryQuantity'),
+        }
+
+    def get_active_products_rich(self) -> list:
+        """
+        Fetch ALL active products with the full catalog detail the
+        "Bierhoppen" swipe feature needs — richer than get_active_products()
+        (REST, compact dict, used by the random-beer endpoint).
+
+        GraphQL, paginated 50/page (same page size as
+        get_app_only_products()/get_presale_products()), filtered to
+        `status:active`. Only products with at least one purchasable variant
+        are included — purchasability mirrors get_active_products()'s REST
+        `_variant_available()` check via `_rich_variant_purchasable()`
+        above. Metafield parsing is done by `_parse_rich_product()`, which
+        mirrors `_parse_app_only_product` (the ground truth for this store's
+        metafield contract).
+
+        The safety bound below (200 pages = up to 10,000 products) is much
+        larger than the small app-only/presale sets' bound of 10 pages,
+        since this walks the WHOLE active catalog.
+
+        Returns a list of dicts with a FROZEN key contract — see
+        users/test_rich_products.py and recommendations/tasks.py's cache
+        warm (`refresh_random_beer_products`), which another builder may be
+        reading concurrently; do not rename keys here without updating both.
+        Returns [] (never raises) on total fetch failure — callers that
+        cache this must not overwrite a good cache with an empty result
+        (mirrors the existing lean-cache warm semantics).
+        """
+        query = """
+        query activeProductsRich($cursor: String) {
+            products(first: 50, after: $cursor, query: "status:active") {
+                pageInfo { hasNextPage endCursor }
+                edges {
+                    node {
+                        id
+                        legacyResourceId
+                        title
+                        vendor
+                        productType
+                        handle
+                        tags
+                        createdAt
+                        description
+                        featuredImage { url }
+                        variants(first: 10) {
+                            edges {
+                                node {
+                                    id
+                                    legacyResourceId
+                                    price
+                                    inventoryQuantity
+                                    inventoryPolicy
+                                    inventoryItem { tracked }
+                                }
+                            }
+                        }
+                        metafields(first: 30, namespace: "custom") {
+                            edges { node { key value type } }
+                        }
+                    }
+                }
+            }
+        }
+        """
+
+        products = []
+        cursor = None
+        for _page in range(200):  # safety bound; walks the whole active catalog
+            data = self._graphql_request(query, {"cursor": cursor})
+            if not data:
+                break
+            conn = data.get('products') or {}
+            for edge in conn.get('edges') or []:
+                node = edge['node']
+                parsed = self._parse_rich_product(node)
+                if parsed:
+                    products.append(parsed)
+            page_info = conn.get('pageInfo') or {}
+            if not page_info.get('hasNextPage'):
+                break
+            cursor = page_info.get('endCursor')
+
+        logger.info(
+            f"Fetched {len(products)} active purchasable products (rich) from Shopify"
+        )
+        return products
 
     # Every discount code the app mints carries one of these prefixes, so a
     # code on an order attributes that order to the app feature that made it.

@@ -1,5 +1,6 @@
 from django.contrib import admin
-from .models import UntappdProfile, Favorite
+from .models import (UntappdProfile, Favorite, SwipeSettings, BeerSwipe,
+                     SwipeEvent, SwipeDeck, UserTasteProfile)
 
 
 @admin.register(UntappdProfile)
@@ -15,3 +16,118 @@ class FavoriteAdmin(admin.ModelAdmin):
     list_filter = ['style', 'created_at']
     search_fields = ['user__email', 'title', 'vendor']
     readonly_fields = ['created_at']
+
+
+# --- Bierhoppen (daily beer swipe) -----------------------------------------
+
+@admin.register(SwipeSettings)
+class SwipeSettingsAdmin(admin.ModelAdmin):
+    """Single settings row for Bierhoppen."""
+    list_display = ['__str__', 'enabled', 'deck_size', 'dislike_cooldown_days',
+                    'skip_cooldown_days', 'updated_at']
+    readonly_fields = ['updated_at']
+
+    fieldsets = (
+        ('Deck', {
+            'fields': ('enabled', 'deck_size'),
+            'description': 'Enabled off hides every Bierhoppen entry point in the app.'
+        }),
+        ('Cooldowns', {
+            'fields': ('dislike_cooldown_days', 'skip_cooldown_days'),
+            'description': 'How long before a disliked / skipped beer may return '
+                           'to someone\'s deck. Likes never return.'
+        }),
+        ('Uitsluitingen', {
+            'fields': ('excluded_tags', 'excluded_product_types'),
+            'description': 'Comma-separated, case-insensitive.'
+        }),
+        ('Meta', {'fields': ('updated_at',), 'classes': ('collapse',)}),
+    )
+
+    def has_add_permission(self, request):
+        # Singleton — only one settings row is ever allowed.
+        return not SwipeSettings.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(BeerSwipe)
+class BeerSwipeAdmin(admin.ModelAdmin):
+    """Latest verdict per (user, product). Read-only."""
+    list_display = ['user', 'title', 'verdict', 'style', 'deck_date',
+                    'times_swiped', 'updated_at']
+    list_filter = ['verdict', 'deck_date']
+    search_fields = ['user__email', 'title']
+    ordering = ['-updated_at']
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+
+@admin.register(SwipeEvent)
+class SwipeEventAdmin(admin.ModelAdmin):
+    """Append-only raw swipe history. Read-only."""
+    list_display = ['user', 'product_id', 'verdict', 'source', 'style',
+                    'deck_date', 'created_at']
+    list_filter = ['verdict', 'source', 'deck_date']
+    search_fields = ['user__email', 'product_id', 'style', 'vendor']
+    ordering = ['-created_at']
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+
+@admin.register(SwipeDeck)
+class SwipeDeckAdmin(admin.ModelAdmin):
+    """Persisted daily decks. Read-only."""
+    list_display = ['user', 'date', 'card_count', 'completed_at', 'created_at']
+    list_filter = ['date', 'completed_at']
+    search_fields = ['user__email']
+    ordering = ['-date']
+
+    def card_count(self, obj):
+        return len(obj.items or [])
+    card_count.short_description = 'Kaarten'
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+
+@admin.register(UserTasteProfile)
+class UserTasteProfileAdmin(admin.ModelAdmin):
+    """Nightly-distilled swipe taste profiles. Read-only."""
+    list_display = ['user', 'total_likes', 'total_dislikes', 'total_skips',
+                    'computed_at']
+    search_fields = ['user__email']
+    ordering = ['-computed_at']
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
