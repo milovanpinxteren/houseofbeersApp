@@ -10,6 +10,8 @@ Star-imported at the end of `recommendations/models.py` (same idiom as
 `from recommendations.models import BeerSwipe` works.
 """
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
@@ -54,6 +56,16 @@ class SwipeSettings(models.Model):
         blank=True,
         default='app-only,app-archived,presale',
         help_text="Comma-separated Shopify tags to keep out of the deck",
+    )
+    coldstart_max_price = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        default=Decimal('15.00'),
+        help_text="Price ceiling for members without enough like-history",
+    )
+    price_stretch_slots = models.PositiveSmallIntegerField(
+        default=1,
+        help_text="Cards per deck allowed ABOVE a member's price comfort (0 = never)",
     )
 
     updated_at = models.DateTimeField(auto_now=True)
@@ -250,6 +262,8 @@ class UserTasteProfile(models.Model):
     abv_pref = models.JSONField(default=dict, blank=True)
     # {vendor: like_count}
     brewery_affinity = models.JSONField(default=dict, blank=True)
+    # {"p50": x, "p90": x, "count": n} from liked beers' prices, or {}
+    price_pref = models.JSONField(default=dict, blank=True)
     total_likes = models.IntegerField(default=0)
     total_dislikes = models.IntegerField(default=0)
     total_skips = models.IntegerField(default=0)

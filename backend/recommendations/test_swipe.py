@@ -32,7 +32,7 @@ STYLES = ['IPA', 'Stout', 'Saison', 'Tripel', 'Lager', 'Sour', 'Pilsner',
 
 
 def make_product(index, style=None, rating=4.0, created_days_ago=400, tags=None,
-                 product_type=None):
+                 product_type=None, price='4.50'):
     """One rich-cache product dict."""
     style = style if style is not None else STYLES[index % len(STYLES)]
     created = timezone.now() - timedelta(days=created_days_ago)
@@ -43,7 +43,7 @@ def make_product(index, style=None, rating=4.0, created_days_ago=400, tags=None,
         'product_type': product_type if product_type is not None else style,
         'style': style,
         'tags': tags if tags is not None else ['bier'],
-        'price': '4.50',
+        'price': price,
         'variant_id': str(9000 + index),
         'image_url': f"https://cdn/beer-{index}.jpg",
         'handle': f"beer-{index}",
@@ -95,6 +95,8 @@ class SwipeSettingsTests(SwipeTestBase):
         # Fees ('Fee'/'FeeFlex Fee' product_type) are excluded out of the
         # box — comparison is case-insensitive via _csv_set.
         self.assertEqual(cfg.excluded_product_types, 'fee,feeflex fee')
+        self.assertEqual(cfg.coldstart_max_price, Decimal('15.00'))
+        self.assertEqual(cfg.price_stretch_slots, 1)
 
     def test_singleton_always_pk_one(self):
         first = SwipeSettings.load()
@@ -207,6 +209,73 @@ class ColdStartTests(SwipeTestBase):
 
         deck = get_or_create_deck(self.user)
         self.assertEqual(set(deck.product_ids), {'1001', '1003'})
+
+
+class PriceCeilingTests(SwipeTestBase):
+    """price_ceiling(): cold-start floor until enough likes prove tolerance."""
+
+    def _taste(self, count=0, p90=None):
+        return {'price': {'count': count, 'p50': None, 'p90': p90}}
+
+    def test_default_ceiling_below_minimum_liked_price_sample(self):
+        cfg = SwipeSettings.load()
+        taste = self._taste(count=4, p90=50.0)  # one short of the 5-sample minimum
+        self.assertEqual(services_swipe.price_ceiling(taste, cfg), cfg.coldstart_max_price)
+
+    def test_ceiling_with_no_liked_prices_at_all(self):
+        cfg = SwipeSettings.load()
+        taste = self._taste()
+        self.assertEqual(services_swipe.price_ceiling(taste, cfg), cfg.coldstart_max_price)
+
+    def test_ceiling_grows_to_p90_times_1_4_past_the_minimum(self):
+        cfg = SwipeSettings.load()
+        taste = self._taste(count=5, p90=20.0)
+        self.assertEqual(
+            services_swipe.price_ceiling(taste, cfg),
+            Decimal('20.0') * Decimal('1.4'),
+        )
+
+    def test_ceiling_never_drops_below_the_coldstart_floor(self):
+        cfg = SwipeSettings.load()
+        taste = self._taste(count=10, p90=5.0)  # 5.0 * 1.4 = 7.0, below the 15.00 floor
+        self.assertEqual(services_swipe.price_ceiling(taste, cfg), cfg.coldstart_max_price)
+
+
+class ColdStartPriceTests(SwipeTestBase):
+    """Cold-start deck: cheap-only subset, no stretch slots, cheapest-first backfill."""
+
+    def test_nothing_above_ceiling_when_enough_cheap_supply_exists(self):
+        cfg = SwipeSettings.load()
+        cfg.deck_size = 5
+        cfg.save()
+        affordable = [make_product(i, price='4.50') for i in range(8)]
+        expensive = [make_product(i, price='50.00') for i in range(8, 11)]
+        prime_cache(affordable + expensive)
+
+        deck = get_or_create_deck(self.user)
+        ids = set(deck.product_ids)
+        self.assertEqual(len(ids), 5)
+        expensive_ids = {str(1000 + i) for i in range(8, 11)}
+        self.assertEqual(ids & expensive_ids, set())
+
+    def test_backfills_cheapest_first_when_affordable_supply_is_short(self):
+        cfg = SwipeSettings.load()
+        cfg.deck_size = 3
+        cfg.save()
+        products = [make_product(0, price='4.50')]  # only one affordable card
+        for i, price in enumerate(['20.00', '19.00', '18.00', '17.00', '16.00'], start=1):
+            products.append(make_product(i, price=price))
+        prime_cache(products)
+
+        deck = get_or_create_deck(self.user)
+        ids = deck.product_ids
+        self.assertEqual(len(ids), 3)
+        self.assertIn('1000', ids)   # the only affordable card
+        self.assertIn('1005', ids)   # 16.00 - cheapest stretch candidate
+        self.assertIn('1004', ids)   # 17.00 - second cheapest
+        self.assertNotIn('1003', ids)  # 18.00
+        self.assertNotIn('1002', ids)  # 19.00
+        self.assertNotIn('1001', ids)  # 20.00 - most expensive, excluded
 
 
 class CatalogUnavailableTests(SwipeTestBase):
@@ -327,6 +396,116 @@ class ScoredDeckTests(SwipeTestBase):
         deck = get_or_create_deck(self.user)
         self.assertEqual(len(deck.product_ids), 4)
         self.assertEqual(len(set(deck.product_ids)), 4)
+
+
+class PriceFitScoringTests(SwipeTestBase):
+    """price_fit decay affects _score ordering directly."""
+
+    def _neutral_taste(self):
+        return {'styles': {}, 'totals': {}, 'total_swipes': 10,
+                'price': {'count': 0, 'p50': None, 'p90': None}}
+
+    def test_expensive_low_fit_beer_scores_below_equal_affinity_cheap_one(self):
+        taste = self._neutral_taste()
+        ceiling = Decimal('15.00')
+        cheap = make_product(0, price='4.50', rating=4.0)
+        expensive = make_product(1, price='40.00', rating=4.0)  # same quality/affinity/novelty
+
+        cheap_score = services_swipe._score(cheap, taste, ceiling)
+        expensive_score = services_swipe._score(expensive, taste, ceiling)
+        self.assertLess(expensive_score, cheap_score)
+
+    def test_price_fit_is_neutral_within_the_ceiling(self):
+        taste = self._neutral_taste()
+        ceiling = Decimal('15.00')
+        at_ceiling = make_product(0, price='15.00', rating=4.0)
+        well_under = make_product(1, price='4.50', rating=4.0)
+        self.assertEqual(
+            services_swipe._score(at_ceiling, taste, ceiling),
+            services_swipe._score(well_under, taste, ceiling),
+        )
+
+    def test_unknown_price_is_fit_neutral(self):
+        taste = self._neutral_taste()
+        ceiling = Decimal('15.00')
+        product = make_product(0, price=None, rating=4.0)
+        self.assertEqual(services_swipe._price_fit(product, ceiling), 1.0)
+        self.assertFalse(services_swipe._is_stretch(product, ceiling))
+
+
+class StretchCapTests(SwipeTestBase):
+    """
+    Scored decks: at most `price_stretch_slots` cards above the member's
+    price ceiling, only >=4.0-rated beers may hold a slot, and the kept
+    card is always the highest-rated qualifying one.
+    """
+
+    def _neutral_taste(self):
+        return {'styles': {}, 'totals': {}, 'total_swipes': 20,
+                'price': {'count': 0, 'p50': None, 'p90': None}}
+
+    def _pool(self, expensive_specs):
+        """20 affordable cards (<=ceiling) + the given (price, rating) stretch cards."""
+        cheap = [make_product(i, price='4.50', rating=3.5) for i in range(20)]
+        expensive = [
+            make_product(20 + i, price=price, rating=rating)
+            for i, (price, rating) in enumerate(expensive_specs)
+        ]
+        return cheap + expensive
+
+    def test_at_most_stretch_slots_survive_and_highest_rated_wins(self):
+        ceiling = Decimal('15.00')
+        pool = self._pool([
+            ('20.00', 4.8),
+            ('21.00', 4.5),
+            ('22.00', 4.2),
+        ])
+        taste = self._neutral_taste()
+        deck_size = 13  # < len(pool), so unpicked cheap cards remain as swap-in fodder
+
+        picked = services_swipe._assemble_deck(
+            pool, taste, deck_size, self.user, timezone.localdate(), ceiling, 1,
+        )
+
+        self.assertEqual(len(picked), deck_size)
+        stretch = [p for p in picked if Decimal(str(p['price'])) > ceiling]
+        self.assertEqual(len(stretch), 1)
+        self.assertEqual(stretch[0]['id'], 1020)  # the 4.8-rated one
+
+    def test_stretch_slots_zero_yields_no_above_ceiling_cards(self):
+        ceiling = Decimal('15.00')
+        pool = self._pool([
+            ('20.00', 4.8),
+            ('21.00', 4.5),
+            ('22.00', 4.2),
+        ])
+        taste = self._neutral_taste()
+        deck_size = 13
+
+        picked = services_swipe._assemble_deck(
+            pool, taste, deck_size, self.user, timezone.localdate(), ceiling, 0,
+        )
+
+        self.assertEqual(len(picked), deck_size)
+        stretch = [p for p in picked if Decimal(str(p['price'])) > ceiling]
+        self.assertEqual(stretch, [])
+
+    def test_sub_4_0_rated_expensive_beers_never_stretch(self):
+        ceiling = Decimal('15.00')
+        pool = self._pool([
+            ('20.00', 3.9),    # below the 4.0 qualification threshold
+            ('21.00', None),   # unrated never qualifies
+        ])
+        taste = self._neutral_taste()
+        deck_size = 13
+
+        picked = services_swipe._assemble_deck(
+            pool, taste, deck_size, self.user, timezone.localdate(), ceiling, 1,
+        )
+
+        self.assertEqual(len(picked), deck_size)
+        stretch = [p for p in picked if Decimal(str(p['price'])) > ceiling]
+        self.assertEqual(stretch, [])
 
 
 class ExclusionTests(SwipeTestBase):
@@ -872,11 +1051,11 @@ class TasteProfileTaskTests(SwipeTestBase):
         today = timezone.localdate()
         BeerSwipe.objects.create(
             user=self.user, product_id='1', verdict='like', deck_date=today,
-            style='IPA', vendor='Brouwerij A', abv=Decimal('6.0'),
+            style='IPA', vendor='Brouwerij A', abv=Decimal('6.0'), price=Decimal('5.00'),
         )
         BeerSwipe.objects.create(
             user=self.user, product_id='2', verdict='like', deck_date=today,
-            style='IPA', vendor='Brouwerij A', abv=Decimal('8.0'),
+            style='IPA', vendor='Brouwerij A', abv=Decimal('8.0'), price=Decimal('9.00'),
         )
         BeerSwipe.objects.create(
             user=self.user, product_id='3', verdict='dislike', deck_date=today,
@@ -904,7 +1083,22 @@ class TasteProfileTaskTests(SwipeTestBase):
         self.assertEqual(profile.abv_pref['mean'], 7.0)
         self.assertEqual(profile.abv_pref['p25'], 6.0)
         self.assertEqual(profile.abv_pref['p75'], 8.0)
+        # price_pref distilled from the two liked beers' snapshot prices
+        self.assertEqual(profile.price_pref['count'], 2)
+        self.assertEqual(profile.price_pref['p50'], 5.0)
+        self.assertEqual(profile.price_pref['p90'], 9.0)
         self.assertIsNotNone(profile.computed_at)
+
+    def test_price_pref_empty_without_liked_prices(self):
+        from recommendations.tasks_swipe import recompute_taste_profiles
+
+        BeerSwipe.objects.create(
+            user=self.user, product_id='1', verdict='like',
+            deck_date=timezone.localdate(), style='IPA',  # no price snapshot
+        )
+        recompute_taste_profiles()
+        profile = UserTasteProfile.objects.get(user=self.user)
+        self.assertEqual(profile.price_pref, {})
 
     def test_task_skips_users_whose_profile_is_current(self):
         from recommendations.tasks_swipe import recompute_taste_profiles

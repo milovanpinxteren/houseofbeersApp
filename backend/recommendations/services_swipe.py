@@ -197,16 +197,24 @@ def compute_user_taste(user) -> dict:
     Per-style like-rate with Laplace smoothing, from one query over the
     user's swipes. Skips are counted as observations (they tell us the style
     was seen) but excluded from the like-rate itself.
+
+    Also carries a `price` bucket (`{'count', 'p50', 'p90'}`) distilled from
+    liked beers' snapshot prices — the input to `price_ceiling()` below.
     """
     styles = {}
     totals = {LIKE: 0, DISLIKE: 0, SKIP: 0}
+    liked_prices = []
 
-    rows = BeerSwipe.objects.filter(user=user).values_list('style', 'verdict')
-    for style, verdict in rows:
+    rows = BeerSwipe.objects.filter(user=user).values_list(
+        'style', 'verdict', 'price'
+    )
+    for style, verdict, price in rows:
         key = _norm(style)
         bucket = styles.setdefault(key, {'likes': 0, 'dislikes': 0, 'skips': 0})
         if verdict == LIKE:
             bucket['likes'] += 1
+            if price is not None:
+                liked_prices.append(float(price))
         elif verdict == DISLIKE:
             bucket['dislikes'] += 1
         else:
@@ -218,10 +226,20 @@ def compute_user_taste(user) -> dict:
         bucket['observations'] = bucket['likes'] + bucket['dislikes'] + bucket['skips']
         bucket['affinity'] = (bucket['likes'] + 1) / (bucket['likes'] + bucket['dislikes'] + 2)
 
+    price = {'count': 0, 'p50': None, 'p90': None}
+    if liked_prices:
+        liked_prices.sort()
+        price = {
+            'count': len(liked_prices),
+            'p50': _percentile(liked_prices, 0.5),
+            'p90': _percentile(liked_prices, 0.9),
+        }
+
     return {
         'styles': styles,
         'totals': totals,
         'total_swipes': sum(totals.values()),
+        'price': price,
     }
 
 
@@ -230,11 +248,54 @@ def _affinity(product, taste) -> float:
     return bucket['affinity'] if bucket else 0.5
 
 
-def _score(product, taste, now=None) -> float:
+# A liked-price sample this small is too noisy to anchor a ceiling on —
+# below it we stay on the admin-configured cold-start price.
+MIN_LIKED_PRICES_FOR_CEILING = 5
+
+# How far above the 90th-percentile liked price the ceiling is allowed to
+# grow — tolerance proven by likes earns room, but not unbounded room.
+PRICE_CEILING_STRETCH = Decimal('1.4')
+
+
+def price_ceiling(taste, cfg) -> Decimal:
+    """
+    A member's price comfort ceiling: the admin-configured cold-start price
+    until enough likes exist to measure real tolerance, then whichever is
+    higher of that floor and 1.4x their liked-price p90 — the ceiling only
+    grows from proven tolerance, never shrinks below the configured floor.
+    """
+    price = taste.get('price') or {}
+    if price.get('count', 0) < MIN_LIKED_PRICES_FOR_CEILING or price.get('p90') is None:
+        return cfg.coldstart_max_price
+    return max(cfg.coldstart_max_price, Decimal(str(price['p90'])) * PRICE_CEILING_STRETCH)
+
+
+def _price_fit(product, ceiling: Decimal) -> float:
+    """
+    1.0 when the price is unknown or within the ceiling; otherwise a smooth
+    decay (ceiling/price) so a modestly expensive beer is barely penalized
+    while a wildly expensive one is pushed hard to the bottom.
+    """
+    price = _decimal(product.get('price'))
+    if price is None or price <= ceiling:
+        return 1.0
+    if price <= 0:  # pragma: no cover - defensive, Shopify prices are > 0
+        return 1.0
+    return float(ceiling / price)
+
+
+def _is_stretch(product, ceiling: Decimal) -> bool:
+    """A card priced above the member's comfort ceiling."""
+    price = _decimal(product.get('price'))
+    return price is not None and price > ceiling
+
+
+def _score(product, taste, ceiling: Decimal, now=None) -> float:
     return (
-        0.5 * _affinity(product, taste)
-        + 0.3 * _quality(product)
-        + 0.2 * _novelty(product, now)
+        0.45 * _affinity(product, taste)
+        + 0.25 * _quality(product)
+        + 0.15 * _novelty(product, now)
+        + 0.15 * _price_fit(product, ceiling)
     )
 
 
@@ -344,29 +405,95 @@ def _round_robin(style_order, by_style, picked_ids, out, limit):
     return out
 
 
-def _cold_start_pick(pool, deck_size) -> list:
+def _cold_start_pick(pool, deck_size, ceiling: Decimal) -> list:
     """
     Diversity sampler: the highest-rated beer of each style, biggest styles
     first; second-best per style once the styles run out.
+
+    Operates ONLY on the <=ceiling subset of the pool (PO: new members
+    start cheap; no stretch slots in cold start). A product with unknown
+    price counts as affordable (see `_is_stretch`). If the affordable
+    subset is short of `deck_size`, backfill from the remaining
+    (above-ceiling) pool cheapest-first rather than leaving the deck short.
     """
-    by_style = _group_by_style(pool)
+    affordable = [p for p in pool if not _is_stretch(p, ceiling)]
+
+    by_style = _group_by_style(affordable)
     for bucket in by_style.values():
         bucket.sort(key=lambda p: (-_quality(p), str(p['id'])))
     style_order = sorted(by_style, key=lambda s: (-len(by_style[s]), s))
 
     picked, picked_ids = [], set()
     _round_robin(style_order, by_style, picked_ids, picked,
-                 min(deck_size, len(pool)))
+                 min(deck_size, len(affordable)))
+
+    target = min(deck_size, len(pool))
+    if len(picked) < target:
+        backfill = [p for p in pool if str(p['id']) not in picked_ids]
+        backfill.sort(key=lambda p: (_decimal(p.get('price')) or Decimal('0'), str(p['id'])))
+        for product in backfill:
+            if len(picked) >= target:
+                break
+            picked_ids.add(str(product['id']))
+            picked.append(product)
+
     return picked
 
 
-def _assemble_deck(pool, taste, deck_size, user, date) -> list:
-    """~60% exploit / ~25% explore / ~15% wildcard, deduped."""
+def _enforce_stretch_cap(picked, scored_pool, ceiling: Decimal, stretch_slots: int) -> list:
+    """
+    Cap how many above-ceiling ("stretch") cards survive in a scored deck.
+
+    Only cards with untappd_rating >= 4.0 may occupy a stretch slot — an
+    unrated card never qualifies. Among qualifying stretch cards, the
+    highest-rated `stretch_slots` survive; every other stretch card is
+    swapped for the next-best unpicked <=ceiling candidate from
+    `scored_pool` (already score-sorted) when one is available. When
+    replacements run out, the remaining excess stays in the deck — an
+    oversized stretch beats an undersized deck.
+    """
+    stretch = [p for p in picked if _is_stretch(p, ceiling)]
+    if not stretch:
+        return picked
+
+    qualifying = [
+        p for p in stretch
+        if (_float(p.get('untappd_rating')) or -1) >= 4.0
+    ]
+    qualifying.sort(key=lambda p: (-_float(p['untappd_rating']), str(p['id'])))
+    keep_ids = {str(p['id']) for p in qualifying[:stretch_slots]}
+
+    # Worst-qualified-first so, if replacements run short, the stretch
+    # cards left behind are the "least bad" (closest to qualifying).
+    drop_candidates = [p for p in stretch if str(p['id']) not in keep_ids]
+    if not drop_candidates:
+        return picked
+    drop_candidates.sort(key=lambda p: (_float(p.get('untappd_rating')) or -1, str(p['id'])))
+
+    picked_ids = {str(p['id']) for p in picked}
+    replacements = [
+        p for p in scored_pool
+        if str(p['id']) not in picked_ids and not _is_stretch(p, ceiling)
+    ]
+
+    kept = list(picked)
+    for drop_product, replacement in zip(drop_candidates, replacements):
+        kept = [p for p in kept if str(p['id']) != str(drop_product['id'])]
+        kept.append(replacement)
+        picked_ids.add(str(replacement['id']))
+
+    return kept
+
+
+def _assemble_deck(pool, taste, deck_size, user, date, ceiling: Decimal,
+                   stretch_slots: int) -> list:
+    """~60% exploit / ~25% explore / ~15% wildcard, deduped, then the
+    price-stretch cap is enforced on the assembled deck."""
     if deck_size <= 0 or not pool:
         return []
 
     now = timezone.now()
-    scored = sorted(pool, key=lambda p: (-_score(p, taste, now), str(p['id'])))
+    scored = sorted(pool, key=lambda p: (-_score(p, taste, ceiling, now), str(p['id'])))
     target = min(deck_size, len(pool))
 
     explore_n = int(deck_size * EXPLORE_SHARE)
@@ -420,7 +547,7 @@ def _assemble_deck(pool, taste, deck_size, user, date) -> list:
                 break
             add(product, target)
 
-    return picked
+    return _enforce_stretch_cap(picked, scored, ceiling, stretch_slots)
 
 
 def _order_deck(cards, user, date) -> list:
@@ -474,11 +601,13 @@ def get_or_create_deck(user, date=None) -> SwipeDeck:
     cfg = SwipeSettings.load()
     pool = _candidate_pool(user, products, cfg)
     taste = compute_user_taste(user)
+    ceiling = price_ceiling(taste, cfg)
 
     if taste['total_swipes'] < COLD_START_SWIPES:
-        picked = _cold_start_pick(pool, cfg.deck_size)
+        picked = _cold_start_pick(pool, cfg.deck_size, ceiling)
     else:
-        picked = _assemble_deck(pool, taste, cfg.deck_size, user, date)
+        picked = _assemble_deck(pool, taste, cfg.deck_size, user, date,
+                                ceiling, cfg.price_stretch_slots)
 
     picked = _order_deck(picked, user, date)
     items = [
@@ -632,12 +761,13 @@ def recompute_taste_profile(user) -> UserTasteProfile:
     style_affinity = {}
     brewery_affinity = {}
     liked_abv = []
+    liked_prices = []
     totals = {LIKE: 0, DISLIKE: 0, SKIP: 0}
 
     rows = BeerSwipe.objects.filter(user=user).values_list(
-        'style', 'verdict', 'abv', 'vendor'
+        'style', 'verdict', 'abv', 'vendor', 'price'
     )
-    for style, verdict, abv, vendor in rows:
+    for style, verdict, abv, vendor, price in rows:
         key = (style or '').strip() or 'onbekend'
         bucket = style_affinity.setdefault(
             key, {'likes': 0, 'dislikes': 0, 'skips': 0, 'affinity': 0.5}
@@ -649,6 +779,8 @@ def recompute_taste_profile(user) -> UserTasteProfile:
                 brewery_affinity[vendor] = brewery_affinity.get(vendor, 0) + 1
             if abv is not None:
                 liked_abv.append(float(abv))
+            if price is not None:
+                liked_prices.append(float(price))
         elif verdict == DISLIKE:
             bucket['dislikes'] += 1
             totals[DISLIKE] += 1
@@ -670,12 +802,22 @@ def recompute_taste_profile(user) -> UserTasteProfile:
             'p75': round(_percentile(liked_abv, 0.75), 2),
         }
 
+    price_pref = {}
+    if liked_prices:
+        liked_prices.sort()
+        price_pref = {
+            'p50': round(_percentile(liked_prices, 0.5), 2),
+            'p90': round(_percentile(liked_prices, 0.9), 2),
+            'count': len(liked_prices),
+        }
+
     profile, _created = UserTasteProfile.objects.update_or_create(
         user=user,
         defaults={
             'style_affinity': style_affinity,
             'abv_pref': abv_pref,
             'brewery_affinity': brewery_affinity,
+            'price_pref': price_pref,
             'total_likes': totals[LIKE],
             'total_dislikes': totals[DISLIKE],
             'total_skips': totals[SKIP],

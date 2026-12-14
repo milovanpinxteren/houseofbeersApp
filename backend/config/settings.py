@@ -2,6 +2,7 @@
 Django settings for House of Beers API.
 """
 
+import sys
 from pathlib import Path
 from datetime import timedelta
 from decouple import config, Csv
@@ -226,6 +227,15 @@ if _REDIS_URL:
         'default': {
             'BACKEND': 'django.core.cache.backends.redis.RedisCache',
             'LOCATION': _REDIS_URL,
+        }
+    }
+elif 'test' in sys.argv:
+    # Tests must never share cache state between runs: the file cache
+    # below persists DRF throttle counters on disk, which made the
+    # sixpack-checkout tests 429 after a few suite runs (2026-12-14).
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
         }
     }
 else:
