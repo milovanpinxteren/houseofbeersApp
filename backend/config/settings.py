@@ -229,9 +229,19 @@ if _REDIS_URL:
         }
     }
 else:
+    # File-based in dev (no Redis): survives runserver restarts, which
+    # matters since the Bierhoppen rich-catalog warm is a full Shopify
+    # walk — losing it on every restart burns the GraphQL throttle budget
+    # (observed 2026-12-14). Dev-only; production always has REDIS_URL.
     CACHES = {
         'default': {
-            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+            'LOCATION': str(BASE_DIR / '.dev_cache'),
+            # DRF throttle counters churn a cache entry per request; at the
+            # default MAX_ENTRIES=300 the file cache then culls HALF its
+            # entries at random, which evicted the big rich-catalog entry
+            # mid-session (observed 2026-12-14). Dev-only setting.
+            'OPTIONS': {'MAX_ENTRIES': 20000},
         }
     }
 

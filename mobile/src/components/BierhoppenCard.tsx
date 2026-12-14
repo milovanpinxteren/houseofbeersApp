@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -6,12 +6,14 @@ import {
   PanResponder,
   Platform,
   Pressable,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
 } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { t } from '../i18n';
@@ -122,90 +124,58 @@ interface CardActionProps {
   canOrder?: boolean;
 }
 
-/** Small, unobtrusive action row at the foot of a card. */
-function CardActions({
-  isFavorite,
-  favoriteBusy,
-  onToggleFavorite,
-  onOrder,
-  onShare,
-  canOrder = true,
-}: CardActionProps) {
+/**
+ * Icon-only action circle (Bewaar/Deel/Bestellen) — compact enough to share
+ * one row with price + rating, keeping the text block short so the photo
+ * stays the hero. The label lives on accessibilityLabel.
+ */
+function IconAction({
+  icon,
+  label,
+  onPress,
+  disabled,
+  tint,
+}: {
+  icon: string;
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  tint?: string;
+}) {
   return (
-    <View style={styles.actionRow}>
-      <Pressable
-        onPress={onToggleFavorite}
-        disabled={favoriteBusy}
-        hitSlop={8}
-        accessibilityLabel={t(isFavorite ? 'swipe.unfavorite' : 'swipe.favorite')}
-        style={({ pressed }) => [
-          styles.actionChip,
-          pressed && styles.actionChipPressed,
-          favoriteBusy && styles.actionChipBusy,
-        ]}
-      >
-        <Ionicons
-          name={isFavorite ? 'heart' : 'heart-outline'}
-          size={16}
-          color={isFavorite ? colors.secondary : colors.textMuted}
-        />
-        <Text style={styles.actionChipText}>{t('swipe.favorite')}</Text>
-      </Pressable>
-
-      {canShareBeer() && (
-        <Pressable
-          onPress={onShare}
-          hitSlop={8}
-          accessibilityLabel={t('swipe.share')}
-          style={({ pressed }) => [styles.actionChip, pressed && styles.actionChipPressed]}
-        >
-          <Ionicons name="share-social-outline" size={16} color={colors.textMuted} />
-          <Text style={styles.actionChipText}>{t('swipe.share')}</Text>
-        </Pressable>
-      )}
-
-      {canOrder && (
-        <Pressable
-          onPress={onOrder}
-          hitSlop={8}
-          accessibilityLabel={t('swipe.order')}
-          style={({ pressed }) => [
-            styles.actionChip,
-            styles.actionChipPrimary,
-            pressed && styles.actionChipPressed,
-          ]}
-        >
-          <Ionicons name="cart-outline" size={16} color={colors.primary} />
-          <Text style={[styles.actionChipText, styles.actionChipTextPrimary]}>
-            {t('swipe.order')}
-          </Text>
-        </Pressable>
-      )}
-    </View>
-  );
-}
-
-function Chip({ label }: { label: string }) {
-  return (
-    <View style={styles.chip}>
-      <Text style={styles.chipText} numberOfLines={1}>
-        {label}
-      </Text>
-    </View>
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={6}
+      accessibilityLabel={label}
+      style={({ pressed }) => [
+        styles.iconAction,
+        pressed && { opacity: 0.7 },
+        disabled && { opacity: 0.5 },
+      ]}
+    >
+      <Ionicons name={icon as any} size={18} color={tint || 'rgba(245, 239, 228, 0.9)'} />
+    </Pressable>
   );
 }
 
 /**
- * The card face: image, title, brewery, meta chips, price and a short
- * description. Used as the top card and (static, dimmed) as the peek behind
- * it, so it takes no interaction state of its own beyond the action row.
+ * The card face: the product photo full-bleed as the BACKGROUND, a warm
+ * near-black gradient scrim over the lower half, and all content anchored to
+ * the bottom over that scrim (Tinder idiom). The description is NOT on the
+ * face — it lives behind the ⓘ button (`onInfo`), which the stack renders as
+ * a bottom-sheet overlay. Used as the top card and (static, dimmed) as the
+ * peek behind it; the peek passes neither actions nor onInfo.
  */
 export function BierhoppenCard({
   card,
   actions,
+  onInfo,
 }: {
   card: SwipeCard;
   actions?: CardActionProps;
+  /** Opens the description overlay. Omit (peek card) to hide the ⓘ. */
+  onInfo?: () => void;
 }) {
   const rating = card.untappd_rating;
 
@@ -214,59 +184,104 @@ export function BierhoppenCard({
       {card.image_url ? (
         <Image
           source={{ uri: shopifyImage(card.image_url, IMAGE_WIDTH.card) }}
-          style={styles.image}
+          style={StyleSheet.absoluteFill}
           resizeMode="cover"
         />
       ) : (
-        <View style={[styles.image, styles.imagePlaceholder]}>
+        <View style={[StyleSheet.absoluteFill, styles.imagePlaceholder]}>
           <Ionicons name="beer-outline" size={44} color={colors.textMuted} />
         </View>
       )}
 
-      <View style={styles.body}>
+      {/* Micro-scrim up top so the LEKKER/NEE stamps stay readable on a
+          bright photo; the big scrim below carries all the text. Both are
+          the brand's warm near-black (#0c0a08), never pure black. */}
+      <LinearGradient
+        colors={['rgba(12,10,8,0.45)', 'rgba(12,10,8,0)']}
+        style={styles.topScrim}
+        pointerEvents="none"
+      />
+      <LinearGradient
+        colors={['rgba(12,10,8,0)', 'rgba(12,10,8,0.62)', 'rgba(12,10,8,0.96)']}
+        locations={[0, 0.4, 1]}
+        style={styles.bottomScrim}
+        pointerEvents="none"
+      />
+
+      {/* ⓘ in the card's top-right corner (Milo), clear of the content block;
+          the NOPE stamp is nudged down so the two never collide. */}
+      {!!card.description && onInfo && (
+        <Pressable
+          onPress={onInfo}
+          hitSlop={10}
+          accessibilityLabel={t('swipe.infoLabel')}
+          style={({ pressed }) => [styles.infoButton, pressed && { opacity: 0.7 }]}
+        >
+          <Ionicons name="information" size={17} color={colors.text} />
+        </Pressable>
+      )}
+
+      {/* Compact content block: title plus ONE combined line — meta text
+          flex-shrinks with an ellipsis while price and rating stay pinned
+          on the right, so they never truncate at 390px. */}
+      <View style={styles.content} pointerEvents="box-none">
         <Text style={styles.title} numberOfLines={2}>
           {card.title}
         </Text>
-        {!!card.vendor && (
-          <Text style={styles.vendor} numberOfLines={1}>
-            {card.vendor}
-          </Text>
-        )}
-
-        <View style={styles.chipRow}>
-          {!!card.style && <Chip label={card.style} />}
-          {card.abv != null && <Chip label={`${card.abv}%`} />}
-          {!!card.volume && <Chip label={card.volume} />}
-          {!!card.country && <Chip label={card.country} />}
-        </View>
-
-        <View style={styles.statRow}>
+        {/* The meta facts are what a member judges a beer on — they WRAP,
+            never ellipsize (Milo, round 5). Titles may clamp; facts not. */}
+        <Text style={styles.metaLine}>
+          {[
+            card.vendor,
+            card.style,
+            card.abv != null ? `${card.abv}%` : null,
+            card.volume,
+            card.country,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </Text>
+        <View style={styles.priceRow}>
           {!!priceLabel(card.price) && (
             <Text style={styles.price}>{priceLabel(card.price)}</Text>
           )}
           {rating != null && (
             <View style={styles.rating}>
-              <Ionicons name="star" size={13} color={colors.primary} />
+              <Ionicons name="star" size={12} color={colors.primary} />
               <Text style={styles.ratingText}>{rating.toFixed(2)}</Text>
-              {card.untappd_checkins != null && (
-                <Text style={styles.checkins}>
-                  {t('swipe.checkins', { count: formatCheckins(card.untappd_checkins) })}
-                </Text>
-              )}
             </View>
           )}
         </View>
-
-        {!!card.description && (
-          <Text style={styles.description} numberOfLines={3}>
-            {card.description}
-          </Text>
-        )}
-
-        <View style={styles.spacer} />
-
-        {actions && <CardActions {...actions} />}
       </View>
+
+      {/* Reels-style action rail on the card's right edge — between the ⓘ
+          up top and the swipe controls down below, over the photo. */}
+      {actions && (
+        <View style={styles.rail} pointerEvents="box-none">
+          <IconAction
+            icon={actions.isFavorite ? 'heart' : 'heart-outline'}
+            label={t(actions.isFavorite ? 'swipe.unfavorite' : 'swipe.favorite')}
+            onPress={actions.onToggleFavorite}
+            disabled={actions.favoriteBusy}
+            tint={actions.isFavorite ? colors.secondary : undefined}
+          />
+          {canShareBeer() && (
+            <IconAction
+              icon="share-social-outline"
+              label={t('swipe.share')}
+              onPress={actions.onShare}
+            />
+          )}
+          {actions.canOrder !== false && (
+            <IconAction
+              icon="cart-outline"
+              label={t('swipe.order')}
+              onPress={actions.onOrder}
+              tint={colors.primary}
+            />
+          )}
+        </View>
+      )}
     </View>
   );
 }
@@ -299,6 +314,13 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
     const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
     const fade = useRef(new Animated.Value(1)).current;
     const animating = useRef(false);
+
+    // Description overlay. While it is open every swipe path is blocked —
+    // drags (shouldDrag), buttons and flicks (the imperative handle) alike.
+    // Mirrored into a ref because the PanResponder closures are created once.
+    const [infoOpen, setInfoOpen] = useState(false);
+    const infoOpenRef = useRef(false);
+    infoOpenRef.current = infoOpen;
 
     // PanResponder is created once, so its handlers must never close over
     // render-scoped values: everything they need is read from here.
@@ -403,25 +425,26 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
     ).current;
 
     function shouldDrag(dx: number, dy: number): boolean {
-      if (animating.current) return false;
+      if (animating.current || infoOpenRef.current) return false;
       if (!latest.current.props.cards.length) return false;
       // Horizontal-dominant and past the activation offset, so a vertical
       // move never gets hijacked by the card.
       return Math.abs(dx) > ACTIVATE_OFFSET && Math.abs(dx) > Math.abs(dy);
     }
 
-    useImperativeHandle(ref, () => ({
-      swipe: (verdict: SwipeVerdict) => {
-        if (animating.current) return;
-        const { exitX } = latest.current;
-        // Buttons take exactly the same path as a drag release, so tapping
-        // never feels like the cheap route.
-        if (verdict === 'like') commitRef.current('like', exitX, -40);
-        else if (verdict === 'dislike') commitRef.current('dislike', -exitX, -40);
-        // Skip has no direction: it lifts out of the stack.
-        else commitRef.current('skip', 0, -420);
-      },
-    }));
+    // Buttons take exactly the same path as a drag release, so tapping never
+    // feels like the cheap route. Used by the floating controls on the card
+    // AND still exposed on the imperative handle.
+    function triggerSwipe(verdict: SwipeVerdict) {
+      if (animating.current || infoOpenRef.current) return;
+      const { exitX } = latest.current;
+      if (verdict === 'like') commitRef.current('like', exitX, -40);
+      else if (verdict === 'dislike') commitRef.current('dislike', -exitX, -40);
+      // Skip has no direction: it lifts out of the stack.
+      else commitRef.current('skip', 0, -420);
+    }
+
+    useImperativeHandle(ref, () => ({ swipe: triggerSwipe }));
 
     const [top, next] = props.cards;
     if (!top) return null;
@@ -474,7 +497,11 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
     });
 
     return (
-      <View style={[styles.stack, styles.webNoOverscroll]}>
+      // The pan handlers live on the CONTAINER, not the card: the controls
+      // and the ⓘ float over the photo, and a drag that starts on one of
+      // them must still move the card. Capture only engages past the
+      // horizontal activation offset, so plain taps reach every button.
+      <View style={[styles.stack, styles.webNoOverscroll]} {...responder.panHandlers}>
         {next && (
           <Animated.View
             style={[
@@ -491,7 +518,6 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
         )}
 
         <Animated.View
-          {...responder.panHandlers}
           style={[
             styles.cardWrap,
             styles.webNoSelect,
@@ -507,6 +533,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
         >
           <BierhoppenCard
             card={top}
+            onInfo={() => setInfoOpen(true)}
             actions={{
               isFavorite: props.favoriteIds.has(top.product_id) || top.is_favorite,
               favoriteBusy: props.busyFavoriteIds.has(top.product_id),
@@ -543,68 +570,75 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
             </Text>
           </Animated.View>
         </Animated.View>
+
+        {/* The three controls float INSIDE the card, over the photo's lower
+            edge — the photo gets every freed pixel below the deck. box-none
+            lets drags that start between the buttons fall through to the
+            container's pan handlers. */}
+        <View style={styles.controlsOverlay} pointerEvents="box-none">
+          <Pressable
+            onPress={() => triggerSwipe('dislike')}
+            accessibilityLabel={t('swipe.dislike')}
+            style={({ pressed }) => [
+              styles.control,
+              styles.controlDislike,
+              pressed && styles.controlPressed,
+            ]}
+          >
+            <Ionicons name="close" size={26} color={colors.error} />
+          </Pressable>
+          <Pressable
+            onPress={() => triggerSwipe('skip')}
+            accessibilityLabel={t('swipe.skip')}
+            style={({ pressed }) => [styles.skipControl, pressed && styles.controlPressed]}
+          >
+            <Text style={styles.skipText}>{t('swipe.skip')}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => triggerSwipe('like')}
+            accessibilityLabel={t('swipe.like')}
+            style={({ pressed }) => [
+              styles.control,
+              styles.controlLike,
+              pressed && styles.controlPressed,
+            ]}
+          >
+            <Ionicons name="heart" size={24} color={colors.success} />
+          </Pressable>
+        </View>
+
+        {/* Description overlay — a lightweight bottom sheet inside the card
+            area. The backdrop Pressable swallows every touch, so the deck
+            cannot be dragged while reading (shouldDrag/swipe also guard). */}
+        {infoOpen && !!top.description && (
+          <View style={styles.infoOverlay}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => setInfoOpen(false)}
+              accessibilityLabel={t('swipe.closeInfo')}
+            />
+            <View style={styles.infoPanel}>
+              <View style={styles.infoHead}>
+                <Text style={styles.infoTitle}>{t('swipe.aboutTitle')}</Text>
+                <Pressable
+                  onPress={() => setInfoOpen(false)}
+                  hitSlop={10}
+                  accessibilityLabel={t('swipe.closeInfo')}
+                  style={({ pressed }) => pressed && { opacity: 0.7 }}
+                >
+                  <Ionicons name="close" size={20} color={colors.textMuted} />
+                </Pressable>
+              </View>
+              <ScrollView style={styles.infoScroll} showsVerticalScrollIndicator={false}>
+                <Text style={styles.infoBody}>{top.description}</Text>
+              </ScrollView>
+            </View>
+          </View>
+        )}
       </View>
     );
   }
 );
-
-/** The three controls under the deck. Buttons are the primary interface. */
-export function BierhoppenControls({
-  onDislike,
-  onSkip,
-  onLike,
-  disabled,
-}: {
-  onDislike: () => void;
-  onSkip: () => void;
-  onLike: () => void;
-  disabled?: boolean;
-}) {
-  return (
-    <View style={styles.controls}>
-      <Pressable
-        onPress={onDislike}
-        disabled={disabled}
-        accessibilityLabel={t('swipe.dislike')}
-        style={({ pressed }) => [
-          styles.control,
-          styles.controlDislike,
-          pressed && styles.controlPressed,
-          disabled && styles.controlDisabled,
-        ]}
-      >
-        <Ionicons name="close" size={28} color={colors.error} />
-      </Pressable>
-
-      <Pressable
-        onPress={onSkip}
-        disabled={disabled}
-        accessibilityLabel={t('swipe.skip')}
-        style={({ pressed }) => [
-          styles.skipControl,
-          pressed && styles.controlPressed,
-          disabled && styles.controlDisabled,
-        ]}
-      >
-        <Text style={styles.skipText}>{t('swipe.skip')}</Text>
-      </Pressable>
-
-      <Pressable
-        onPress={onLike}
-        disabled={disabled}
-        accessibilityLabel={t('swipe.like')}
-        style={({ pressed }) => [
-          styles.control,
-          styles.controlLike,
-          pressed && styles.controlPressed,
-          disabled && styles.controlDisabled,
-        ]}
-      >
-        <Ionicons name="heart" size={26} color={colors.success} />
-      </Pressable>
-    </View>
-  );
-}
 
 const styles = StyleSheet.create({
   stack: {
@@ -621,123 +655,107 @@ const styles = StyleSheet.create({
   },
   face: {
     flex: 1,
-    backgroundColor: colors.surface,
-  },
-  image: {
-    width: '100%',
-    height: '55%',
-    // The letterbox behind a non-square photo is a recessed surface, never
-    // black — same warm scale as the rest of the app.
+    // Behind the photo while it loads — recessed warm surface, never black.
     backgroundColor: colors.surfaceLow,
   },
   imagePlaceholder: {
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: colors.surfaceLow,
   },
-  body: {
-    flex: 1,
+  topScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 96,
+  },
+  bottomScrim: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: '50%',
+  },
+  content: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
     padding: spacing.md,
+    paddingBottom: spacing.sm,
+    // The action rail owns the right edge of this band — title and meta
+    // wrap/ellipsize before they ever run underneath it.
+    paddingRight: 64,
+    // Sits directly above the floating controls row.
+    bottom: 58 + spacing.sm + 2,
   },
   title: {
     fontFamily: fonts.heading,
-    fontSize: 20,
-    lineHeight: 25,
+    fontSize: 16,
+    lineHeight: 20,
     letterSpacing: 0.4,
     color: colors.text,
   },
-  vendor: {
-    fontFamily: fonts.serif,
-    fontSize: 15,
-    color: colors.textMuted,
-    marginTop: 1,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: spacing.sm,
-  },
-  chip: {
-    backgroundColor: colors.surfaceHigh,
-    borderRadius: 10,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    maxWidth: 170,
-  },
-  chipText: {
+  metaLine: {
     fontSize: 12,
-    color: colors.textMuted,
+    lineHeight: 16,
+    color: 'rgba(245, 239, 228, 0.78)',
+    marginTop: 3,
   },
-  statRow: {
+  priceRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    gap: spacing.sm,
-    marginTop: spacing.sm,
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 3,
+  },
+  infoButton: {
+    position: 'absolute',
+    top: spacing.sm,
+    right: spacing.sm,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(12, 10, 8, 0.55)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 239, 228, 0.25)',
+    zIndex: 2,
   },
   price: {
     fontFamily: fonts.headingBold,
-    fontSize: 22,
+    fontSize: 16,
     letterSpacing: 0.4,
     color: colors.primary,
   },
   rating: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 3,
   },
   ratingText: {
     fontFamily: fonts.heading,
-    fontSize: 14,
+    fontSize: 13,
     color: colors.text,
   },
-  checkins: {
-    fontSize: 12,
-    color: colors.textMuted,
+  rail: {
+    position: 'absolute',
+    right: spacing.sm,
+    // Alongside the title/meta band (whose right edge is kept free via the
+    // content block's paddingRight), ending just above the controls row.
+    bottom: 58 + spacing.sm + 8,
+    gap: 8,
+    zIndex: 2,
   },
-  description: {
-    fontFamily: fonts.serif,
-    fontSize: 15,
-    lineHeight: 21,
-    color: colors.textMuted,
-    marginTop: spacing.sm,
-  },
-  spacer: {
-    flex: 1,
-    minHeight: spacing.sm,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: spacing.sm,
-  },
-  actionChip: {
-    flexDirection: 'row',
+  iconAction: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: colors.surfaceHigh,
-    borderRadius: borderRadius.pill,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-  },
-  actionChipPrimary: {
-    backgroundColor: colors.primary + '1A',
-  },
-  actionChipPressed: {
-    opacity: 0.7,
-  },
-  actionChipBusy: {
-    opacity: 0.5,
-  },
-  actionChipText: {
-    fontFamily: fonts.heading,
-    fontSize: 11,
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-    color: colors.textMuted,
-  },
-  actionChipTextPrimary: {
-    color: colors.primary,
+    justifyContent: 'center',
+    backgroundColor: 'rgba(12, 10, 8, 0.55)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 239, 228, 0.22)',
   },
   glow: {
     ...StyleSheet.absoluteFillObject,
@@ -750,7 +768,9 @@ const styles = StyleSheet.create({
   },
   stamp: {
     position: 'absolute',
-    top: spacing.md,
+    // Below the top corners: the ⓘ owns the top-right, and symmetric is
+    // calmer than one dropped stamp.
+    top: 52,
     borderWidth: 3,
     borderRadius: borderRadius.sm,
     paddingHorizontal: 10,
@@ -779,34 +799,41 @@ const styles = StyleSheet.create({
   stampTextNope: {
     color: colors.error,
   },
-  controls: {
+  controlsOverlay: {
+    position: 'absolute',
+    bottom: spacing.sm,
+    left: 0,
+    right: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.md,
-    paddingTop: spacing.md,
   },
   control: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surfaceHigh,
-    borderWidth: 1,
+    // Floating over the photo: translucent warm-black, the scrim beneath
+    // guarantees contrast on any shot.
+    backgroundColor: 'rgba(12, 10, 8, 0.6)',
+    borderWidth: 1.5,
     ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : {}),
   },
   controlDislike: {
-    borderColor: colors.error + '55',
+    borderColor: colors.error + '88',
   },
   controlLike: {
-    borderColor: colors.success + '55',
+    borderColor: colors.success + '88',
   },
   skipControl: {
     paddingHorizontal: spacing.md,
-    paddingVertical: 13,
+    paddingVertical: 12,
     borderRadius: borderRadius.pill,
-    backgroundColor: colors.surface,
+    backgroundColor: 'rgba(12, 10, 8, 0.6)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 239, 228, 0.25)',
     ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : {}),
   },
   skipText: {
@@ -814,14 +841,49 @@ const styles = StyleSheet.create({
     fontSize: 12,
     letterSpacing: 0.8,
     textTransform: 'uppercase',
-    color: colors.textMuted,
+    color: 'rgba(245, 239, 228, 0.85)',
   },
   controlPressed: {
     opacity: 0.75,
     transform: [{ scale: 0.96 }],
   },
-  controlDisabled: {
-    opacity: 0.4,
+  infoOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(12, 10, 8, 0.45)',
+    borderRadius: borderRadius.lg,
+    overflow: 'hidden',
+  },
+  infoPanel: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: borderRadius.lg,
+    borderTopRightRadius: borderRadius.lg,
+    padding: spacing.md,
+    borderTopWidth: 1,
+    borderColor: colors.border,
+  },
+  infoHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  infoTitle: {
+    fontFamily: fonts.heading,
+    fontSize: 14,
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    color: colors.text,
+  },
+  infoScroll: {
+    maxHeight: 240,
+  },
+  infoBody: {
+    fontFamily: fonts.serif,
+    fontSize: 15,
+    lineHeight: 22,
+    color: colors.textMuted,
+    paddingBottom: spacing.sm,
   },
   // Dragging must not start a text selection or an HTML image drag, and a
   // horizontal drag must not become an iOS Safari rubber-band / pull-to-

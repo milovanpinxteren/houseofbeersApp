@@ -27,8 +27,8 @@ export function shopifyImage(url: string | null | undefined, width: number): str
 
 /** Rendered widths Bierhoppen asks the CDN for. */
 export const IMAGE_WIDTH = {
-  /** Full-bleed deck card image. */
-  card: 720,
+  /** Full-bleed deck card image (the photo IS the card background). */
+  card: 900,
   /** 56pt liked-list thumbnail and the 44pt recap thumbnail. */
   thumb: 144,
 } as const;

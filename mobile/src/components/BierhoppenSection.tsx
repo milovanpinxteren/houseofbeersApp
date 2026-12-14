@@ -215,12 +215,18 @@ const styles = StyleSheet.create({
     borderRadius: borderRadius.sm,
   },
   glyphBack: {
+    // A hairline edge is what makes the fan read against the card surface;
+    // surfaceHigh-on-surface alone disappears.
     backgroundColor: colors.surfaceHigh,
-    transform: [{ rotate: '-12deg' }, { translateX: -5 }],
+    borderWidth: 1,
+    borderColor: colors.border,
+    transform: [{ rotate: '-14deg' }, { translateX: -7 }],
   },
   glyphMid: {
     backgroundColor: colors.surfaceHigh,
-    transform: [{ rotate: '7deg' }, { translateX: 4 }],
+    borderWidth: 1,
+    borderColor: colors.border,
+    transform: [{ rotate: '8deg' }, { translateX: 6 }],
   },
   glyphFront: {
     backgroundColor: colors.primary + '1F',

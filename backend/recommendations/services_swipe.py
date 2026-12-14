@@ -27,6 +27,14 @@ logger = logging.getLogger(__name__)
 RICH_PRODUCT_CACHE_KEY = 'recommendations:shopify_active_products_rich:v1'
 RICH_PRODUCT_CACHE_TTL = 60 * 60 * 2  # 2 hours, same semantics as the lean cache
 
+# Negative cache: set after a failed inline catalog fetch so that, while the
+# rich cache is cold, every deck request doesn't re-walk the whole Shopify
+# catalog and burn the GraphQL throttle budget (observed live 2026-12-14:
+# repeated cold-cache walks got THROTTLED). The hourly beat warm calls
+# get_active_products_rich() directly and is not affected by this flag.
+RICH_FETCH_FAILED_KEY = 'recommendations:rich_fetch_failed'
+RICH_FETCH_FAILED_TTL = 60 * 5
+
 # A member with fewer than this many swipes gets the diversity lineup instead
 # of a scored deck — deck one exists to cover the style space, not to guess.
 COLD_START_SWIPES = 5
@@ -47,6 +55,20 @@ FEEDBACK_CAP = 1000
 LIKED_LIST_CAP = 500
 
 
+class CatalogUnavailable(Exception):
+    """
+    Raised by get_or_create_deck() when the rich product cache/fetch came
+    back EMPTY — i.e. the whole catalog is unavailable, not just this
+    member's candidate pool. A deck must never be persisted in that case:
+    SwipeDeck rows are keyed by (user, date) and looked up before any new
+    generation attempt, so a 0-item deck minted during an outage would stick
+    for the rest of the day even after the cache/catalog heals. Callers
+    should respond as if the feature were off for that one request and let
+    the next request try again.
+    """
+    pass
+
+
 # ---------------------------------------------------------------------------
 # Rich product cache
 # ---------------------------------------------------------------------------
@@ -55,6 +77,10 @@ def _get_rich_products() -> list:
     """Active, purchasable shop products with metafields (cached)."""
     products = cache.get(RICH_PRODUCT_CACHE_KEY)
     if products is None:
+        if cache.get(RICH_FETCH_FAILED_KEY):
+            # A fetch just failed; don't re-walk the catalog on every
+            # request while Shopify is throttling/unavailable.
+            return []
         from users.services.shopify import ShopifyService
         try:
             products = ShopifyService().get_active_products_rich()
@@ -65,6 +91,8 @@ def _get_rich_products() -> list:
             # Never cache an empty list — it usually means the fetch failed,
             # and we'd pin the failure for the whole TTL.
             cache.set(RICH_PRODUCT_CACHE_KEY, products, RICH_PRODUCT_CACHE_TTL)
+        else:
+            cache.set(RICH_FETCH_FAILED_KEY, True, RICH_FETCH_FAILED_TTL)
     return products or []
 
 
@@ -214,11 +242,28 @@ def _score(product, taste, now=None) -> float:
 # Deck composition
 # ---------------------------------------------------------------------------
 
+def _has_judgeable_data(product) -> bool:
+    """
+    A card with no style, no abv AND no untappd rating carries nothing a
+    member can react to as a beer — this is how pure glassware/merch slips
+    through the structural (requires_shipping) filter undetected (e.g.
+    "3 Fonteinen glas groot": empty style, no abv, no untappd data). Title
+    matching is deliberately NOT used here: many REAL beers have
+    "glas"/"glass" in the title.
+    """
+    return bool(
+        product_style(product)
+        or product.get('abv') is not None
+        or product.get('untappd_rating') is not None
+    )
+
+
 def _candidate_pool(user, products, cfg) -> list:
     """Rich products minus everything this member should not see today."""
     excluded_tags = _csv_set(cfg.excluded_tags)
     excluded_types = _csv_set(cfg.excluded_product_types)
     now = timezone.now()
+    skipped_min_data = 0
 
     blocked = set()
     rows = BeerSwipe.objects.filter(user=user).values_list(
@@ -257,7 +302,16 @@ def _candidate_pool(user, products, cfg) -> list:
         if variant_id and variant_id in favorite_variants:
             # Already a known like.
             continue
+        if not _has_judgeable_data(product):
+            skipped_min_data += 1
+            continue
         pool.append(product)
+
+    if skipped_min_data:
+        logger.info(
+            f"_candidate_pool: skipped {skipped_min_data} product(s) with no "
+            "judgeable beer data (no style/abv/untappd rating)"
+        )
     return pool
 
 
@@ -396,6 +450,13 @@ def get_or_create_deck(user, date=None) -> SwipeDeck:
     """
     Today's deck for this member — generated once and persisted, so a
     refresh never reshuffles it.
+
+    Raises CatalogUnavailable (and persists nothing) when the rich product
+    cache/fetch is empty — i.e. the CATALOG itself is unavailable (cold
+    cache + a failed Shopify fetch). An empty candidate POOL for this
+    specific member because they've swiped the whole healthy catalog is a
+    legitimate, different case and still produces (and persists) a deck as
+    usual, possibly a short or empty one.
     """
     date = date or timezone.localdate()
 
@@ -403,8 +464,15 @@ def get_or_create_deck(user, date=None) -> SwipeDeck:
     if existing:
         return existing
 
+    products = _get_rich_products()
+    if not products:
+        raise CatalogUnavailable(
+            "Rich product catalog is empty — refusing to persist an empty "
+            "SwipeDeck for this date"
+        )
+
     cfg = SwipeSettings.load()
-    pool = _candidate_pool(user, _get_rich_products(), cfg)
+    pool = _candidate_pool(user, products, cfg)
     taste = compute_user_taste(user)
 
     if taste['total_swipes'] < COLD_START_SWIPES:
@@ -471,7 +539,12 @@ def record_swipe(user, product_id, verdict, date=None):
         raise ValueError(f"Unknown verdict: {verdict}")
 
     today = date or timezone.localdate()
-    deck = get_or_create_deck(user, today)
+    try:
+        deck = get_or_create_deck(user, today)
+    except CatalogUnavailable as exc:
+        # Surface through the same ValueError->400 path the view already
+        # has, rather than adding a second error shape for this endpoint.
+        raise ValueError(str(exc)) from exc
     if product_id not in deck.product_ids:
         raise ValueError("Product is not in today's deck")
 

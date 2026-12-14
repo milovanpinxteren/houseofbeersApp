@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 import uuid
 from urllib.parse import quote
@@ -11,6 +12,65 @@ from django.utils import timezone
 from users.phone import normalize_phone
 
 logger = logging.getLogger(__name__)
+
+# Generated "Productdetails:" header blocks (written store-side by the sync
+# pipeline) duplicate data the Bierhoppen swipe card already renders as chips
+# (abv, volume, untappd rating) — see _strip_productdetails_boilerplate()
+# below, used by _parse_rich_product(). The block is always the literal
+# "Productdetails:" followed by a run of "Label: value" segments for a
+# KNOWN, bounded set of labels (Alcoholpercentage/Volume/Untappd Score/IBU/
+# Land[ van herkomst]), each with a narrowly-shaped value (a number,
+# optionally with a unit/%, or — for Land — one to a few capitalized words).
+#
+# We deliberately do NOT use a generic "word(s) followed by a colon, value
+# runs to the next colon or end of string" pattern: real prose can easily
+# follow the last boilerplate value with no further colon anywhere in the
+# rest of the description (observed in real data — a boilerplate block
+# immediately followed by a plain prose sentence), and a greedy "run to next
+# colon or end" value would then swallow that entire trailing sentence.
+# Matching each label's value narrowly means stripping stops the instant
+# real prose starts, whether or not the boilerplate block is the WHOLE
+# description.
+_PRODUCTDETAILS_PREFIX_RE = re.compile(r'^\s*productdetails\s*:\s*', re.IGNORECASE)
+_BOILERPLATE_SEGMENT_RES = [
+    re.compile(r'\s*alcoholpercentage\s*:\s*\d+(?:[.,]\d+)?\s*%?', re.IGNORECASE),
+    re.compile(r'\s*volume\s*:\s*\d+(?:[.,]\d+)?\s*(?:cl|ml|l)\b\.?', re.IGNORECASE),
+    re.compile(r'\s*untappd\s*score\s*:\s*\d+(?:[.,]\d+)?', re.IGNORECASE),
+    re.compile(r'\s*ibu\s*:\s*\d+(?:[.,]\d+)?', re.IGNORECASE),
+    # Land's value is deliberately ONE word only (most Dutch country names
+    # are single words: Nederland, Belgie, Duitsland, ...) — a multi-word
+    # value here would risk swallowing the next label's own words (e.g.
+    # "Untappd"/"Score") when Land happens to precede it in the block.
+    re.compile(
+        r'\s*land(?:\s+van\s+herkomst)?\s*:\s*[A-Za-zÀ-ÿ]+\.?',
+        re.IGNORECASE,
+    ),
+]
+
+
+def _strip_productdetails_boilerplate(description: str) -> str:
+    """
+    Strip a leading generated "Productdetails: ..." block (see module
+    comment above) from a plain-text product description. A description
+    that does not start with "Productdetails:" (after leading whitespace)
+    is returned unchanged. If the whole description turns out to be
+    boilerplate, returns ''.
+    """
+    prefix_match = _PRODUCTDETAILS_PREFIX_RE.match(description)
+    if not prefix_match:
+        return description
+
+    pos = prefix_match.end()
+    while True:
+        for pattern in _BOILERPLATE_SEGMENT_RES:
+            seg_match = pattern.match(description, pos)
+            if seg_match:
+                pos = seg_match.end()
+                break
+        else:
+            break  # no known label matched here — real prose, or end of string
+
+    return description[pos:].strip()
 
 # Shopify defaults every combinesWith field to false, which means "this code
 # cannot be used together with ANY other discount". A member can easily hold
@@ -1392,6 +1452,16 @@ class ShopifyService:
         contract (legacy JSON `untappd_score` falling back to plain-decimal
         `untappd_rating`, JSON `untappd_link.url`, `untappd_checkins`,
         `soort_bier`, `alcoholpercentage`, `land_van_herkomst`, `inhoud`).
+
+        A variant must ALSO require shipping to be selected — live catalog
+        check (2026-12-14) found every one of the store's 22 non-shipping
+        active products is an event/tasting/diner ticket or a Fee/FeeFlex
+        Fee line, none of which are swipeable beers. `requiresShipping` is
+        the structural signal for that (digital/service/ticket products set
+        it false); Shopify always sends the field, but we treat a missing
+        value as shippable (True) so a parser hiccup can never nuke the
+        whole catalog. A product with no variant that is BOTH purchasable
+        AND shipping-requiring is excluded entirely (returns None).
         """
         import json as _json
 
@@ -1399,9 +1469,13 @@ class ShopifyService:
         variant = None
         for v_edge in variant_edges:
             v = v_edge['node']
-            if ShopifyService._rich_variant_purchasable(v):
-                variant = v
-                break
+            if not ShopifyService._rich_variant_purchasable(v):
+                continue
+            requires_shipping = (v.get('inventoryItem') or {}).get('requiresShipping')
+            if requires_shipping is False:
+                continue
+            variant = v
+            break
         if not variant:
             return None
 
@@ -1464,8 +1538,12 @@ class ShopifyService:
 
         # Plain-text description, stripped and capped — this feed is a swipe
         # card, not a product page; 300 chars keeps payload size sane across
-        # the whole catalog.
+        # the whole catalog. Strip a leading generated "Productdetails:"
+        # block first (see _strip_productdetails_boilerplate) — it just
+        # restates data already shown as chips, and would otherwise eat
+        # most/all of the 300-char budget.
         description = (node.get('description') or '').strip()
+        description = _strip_productdetails_boilerplate(description)
         if len(description) > 300:
             description = description[:300].rstrip() + '...'
 
@@ -1475,10 +1553,21 @@ class ShopifyService:
         except (TypeError, ValueError):
             product_id = legacy_id
 
+        # The Shopify `vendor` field is usually the shop itself ("House Of
+        # Beers"), not the actual brewery — the real brewery lives in the
+        # `custom.merk` metafield (synced by the sibling Beer_recommender
+        # pipeline as `merk`). Fall back to node vendor when merk is absent,
+        # blank, or the placeholder "Overig" (= "other", seen live on cards
+        # 2026-12-14 — a placeholder is worse than the fallback).
+        merk = (metafields.get('merk') or '').strip()
+        if merk.lower() == 'overig':
+            merk = ''
+        vendor = merk or node.get('vendor') or ''
+
         return {
             'id': product_id,
             'title': node.get('title') or '',
-            'vendor': node.get('vendor') or '',
+            'vendor': vendor,
             'product_type': product_type,
             'style': style,
             'tags': tags,
@@ -1506,11 +1595,14 @@ class ShopifyService:
 
         GraphQL, paginated 50/page (same page size as
         get_app_only_products()/get_presale_products()), filtered to
-        `status:active`. Only products with at least one purchasable variant
-        are included — purchasability mirrors get_active_products()'s REST
+        `status:active`. Only products with at least one variant that is
+        BOTH purchasable (mirrors get_active_products()'s REST
         `_variant_available()` check via `_rich_variant_purchasable()`
-        above. Metafield parsing is done by `_parse_rich_product()`, which
-        mirrors `_parse_app_only_product` (the ground truth for this store's
+        above) AND requires shipping are included — the shipping check
+        structurally excludes events/tastings/tickets and Fee lines, none
+        of which are swipeable beers (see `_parse_rich_product()`).
+        Metafield parsing is done by `_parse_rich_product()`, which mirrors
+        `_parse_app_only_product` (the ground truth for this store's
         metafield contract).
 
         The safety bound below (200 pages = up to 10,000 products) is much
@@ -1521,8 +1613,12 @@ class ShopifyService:
         users/test_rich_products.py and recommendations/tasks.py's cache
         warm (`refresh_random_beer_products`), which another builder may be
         reading concurrently; do not rename keys here without updating both.
-        Returns [] (never raises) on total fetch failure — callers that
-        cache this must not overwrite a good cache with an empty result
+        Returns [] (never raises) on total fetch failure, AND on a failure
+        partway through pagination (e.g. Shopify THROTTLED mid-walk) — a
+        partial catalog must never be returned as if it were complete, since
+        callers cache this result for 2h. Only a walk that reaches
+        `pageInfo.hasNextPage: false` returns the accumulated list. Callers
+        that cache this must not overwrite a good cache with an empty result
         (mirrors the existing lean-cache warm semantics).
         """
         query = """
@@ -1549,7 +1645,7 @@ class ShopifyService:
                                     price
                                     inventoryQuantity
                                     inventoryPolicy
-                                    inventoryItem { tracked }
+                                    inventoryItem { tracked requiresShipping }
                                 }
                             }
                         }
@@ -1564,9 +1660,22 @@ class ShopifyService:
 
         products = []
         cursor = None
+        failed = False
         for _page in range(200):  # safety bound; walks the whole active catalog
             data = self._graphql_request(query, {"cursor": cursor})
             if not data:
+                # A failed/throttled request mid-pagination leaves `products`
+                # holding only PART of the active catalog. Callers (the
+                # swipe cache warm) cache whatever we return here for 2h as
+                # if it were the complete catalog — a partial list must
+                # never be mistaken for the whole thing, so we discard it
+                # below rather than returning it.
+                failed = True
+                logger.error(
+                    "get_active_products_rich: GraphQL request failed "
+                    f"mid-pagination after accumulating {len(products)} "
+                    "product(s) — discarding partial catalog walk"
+                )
                 break
             conn = data.get('products') or {}
             for edge in conn.get('edges') or []:
@@ -1578,6 +1687,9 @@ class ShopifyService:
             if not page_info.get('hasNextPage'):
                 break
             cursor = page_info.get('endCursor')
+
+        if failed:
+            return []
 
         logger.info(
             f"Fetched {len(products)} active purchasable products (rich) from Shopify"

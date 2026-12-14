@@ -13,7 +13,16 @@ from unittest.mock import patch, MagicMock
 from django.test import TestCase
 
 
-def _variant(legacy_id='1001', price='5.00', qty=10, policy='DENY', tracked=True):
+def _variant(legacy_id='1001', price='5.00', qty=10, policy='DENY', tracked=True,
+             requires_shipping=True):
+    """
+    requires_shipping=None omits the `requiresShipping` field entirely, to
+    simulate a parser-robustness scenario (field missing from the response)
+    distinct from Shopify explicitly sending `false`.
+    """
+    inventory_item = {'tracked': tracked}
+    if requires_shipping is not None:
+        inventory_item['requiresShipping'] = requires_shipping
     return {
         'node': {
             'id': f'gid://shopify/ProductVariant/{legacy_id}',
@@ -21,7 +30,7 @@ def _variant(legacy_id='1001', price='5.00', qty=10, policy='DENY', tracked=True
             'price': price,
             'inventoryQuantity': qty,
             'inventoryPolicy': policy,
-            'inventoryItem': {'tracked': tracked},
+            'inventoryItem': inventory_item,
         }
     }
 
@@ -182,6 +191,110 @@ class RichProductParsingTests(TestCase):
         parsed = ShopifyService._parse_rich_product(node)
         self.assertEqual(parsed['image_url'], '')
 
+    def test_vendor_uses_merk_metafield_over_shopify_vendor(self):
+        """vendor is usually the shop itself; custom.merk is the real brewery."""
+        from users.services.shopify import ShopifyService
+
+        metafields = _default_metafields() + [_metafield('merk', 'Brouwerij De Leckere')]
+        node = _product_node(metafields=metafields, vendor='House Of Beers')
+
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['vendor'], 'Brouwerij De Leckere')
+
+    def test_vendor_falls_back_to_shopify_vendor_when_merk_blank(self):
+        from users.services.shopify import ShopifyService
+
+        metafields = _default_metafields() + [_metafield('merk', '')]
+        node = _product_node(metafields=metafields, vendor='House Of Beers')
+
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['vendor'], 'House Of Beers')
+
+    def test_vendor_falls_back_to_shopify_vendor_without_merk_metafield(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(vendor='House Of Beers')  # default metafields, no merk
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['vendor'], 'House Of Beers')
+
+
+class RichProductDescriptionBoilerplateTests(TestCase):
+    """
+    _strip_productdetails_boilerplate() via _parse_rich_product(): generated
+    "Productdetails: ..." header blocks duplicate data already shown as
+    chips (abv/volume/untappd rating) and must not eat the description's
+    300-char budget or stand in for real prose.
+    """
+
+    def test_boilerplate_only_description_becomes_empty_string(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(
+            description='Productdetails: Alcoholpercentage: 12% Volume: 75 CL '
+                        'Untappd Score: 4.15'
+        )
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['description'], '')
+
+    def test_boilerplate_prefix_is_stripped_leaving_the_prose(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(
+            description='Productdetails: Alcoholpercentage: 12% Volume: 75 CL '
+                        'Untappd Score: 4.15 Heerlijk fruitig bier met '
+                        'tropische tonen.'
+        )
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(
+            parsed['description'],
+            'Heerlijk fruitig bier met tropische tonen.',
+        )
+
+    def test_prose_only_description_is_untouched(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(
+            description='Een stevige tripel met kruidige gist en honingzoete afdronk.'
+        )
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(
+            parsed['description'],
+            'Een stevige tripel met kruidige gist en honingzoete afdronk.',
+        )
+
+    def test_boilerplate_with_ibu_and_land_segments_also_strips_cleanly(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(
+            description='Productdetails: Alcoholpercentage: 6.5% Volume: 33cl '
+                        'IBU: 45 Land: Nederland Untappd Score: 4.0 Fris en hoppig.'
+        )
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['description'], 'Fris en hoppig.')
+
+    def test_non_productdetails_prefix_is_conservative_and_unchanged(self):
+        """Text that merely contains a colon early on must not be touched."""
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(
+            description='Let op: dit bier is tijdelijk beperkt verkrijgbaar.'
+        )
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(
+            parsed['description'],
+            'Let op: dit bier is tijdelijk beperkt verkrijgbaar.',
+        )
+
+    def test_boilerplate_strip_happens_before_the_300_char_truncation(self):
+        from users.services.shopify import ShopifyService
+
+        prose = 'B' * 350
+        node = _product_node(
+            description=f'Productdetails: Untappd Score: 4.15 {prose}'
+        )
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['description'], 'B' * 300 + '...')
+
 
 class RichProductPurchasabilityTests(TestCase):
     def test_out_of_stock_deny_policy_variant_excluded(self):
@@ -228,6 +341,54 @@ class RichProductPurchasabilityTests(TestCase):
         parsed = ShopifyService._parse_rich_product(node)
         self.assertEqual(parsed['variant_id'], '1002')
         self.assertEqual(parsed['price'], '5.00')
+
+    def test_event_product_with_requires_shipping_false_is_excluded(self):
+        """
+        Structural filter: events/tastings/diner tickets and Fee lines all
+        set requiresShipping false on their (only) variant — live catalog
+        check 2026-12-14 found all 22 non-shipping active products are
+        exactly this. A purchasable-but-non-shipping variant must not make
+        the product swipeable.
+        """
+        from users.services.shopify import ShopifyService
+
+        variants = [_variant(qty=5, policy='CONTINUE', tracked=True, requires_shipping=False)]
+        node = _product_node(variants=variants)
+
+        self.assertIsNone(ShopifyService._parse_rich_product(node))
+
+    def test_normal_beer_with_requires_shipping_true_is_unaffected(self):
+        from users.services.shopify import ShopifyService
+
+        variants = [_variant(qty=5, policy='DENY', tracked=True, requires_shipping=True)]
+        node = _product_node(variants=variants)
+
+        self.assertIsNotNone(ShopifyService._parse_rich_product(node))
+
+    def test_missing_requires_shipping_field_is_treated_as_shippable(self):
+        """A parse-robust default must never nuke the catalog if the field is absent."""
+        from users.services.shopify import ShopifyService
+
+        variants = [_variant(qty=5, policy='DENY', tracked=True, requires_shipping=None)]
+        node = _product_node(variants=variants)
+
+        self.assertIsNotNone(ShopifyService._parse_rich_product(node))
+
+    def test_only_shipping_variant_is_skipped_in_favor_of_a_later_one(self):
+        """Purchasable-but-non-shipping is skipped; the next good variant wins."""
+        from users.services.shopify import ShopifyService
+
+        variants = [
+            _variant(legacy_id='1001', price='9.99', qty=5, policy='DENY',
+                     tracked=True, requires_shipping=False),
+            _variant(legacy_id='1002', price='5.00', qty=3, policy='DENY',
+                     tracked=True, requires_shipping=True),
+        ]
+        node = _product_node(variants=variants)
+
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed['variant_id'], '1002')
 
 
 class RichProductPaginationTests(TestCase):
@@ -290,6 +451,41 @@ class RichProductPaginationTests(TestCase):
         service = _service()
         with patch.object(service, '_graphql_request', return_value=None):
             products = service.get_active_products_rich()
+        self.assertEqual(products, [])
+
+    def test_mid_pagination_failure_discards_the_partial_catalog(self):
+        """
+        A THROTTLED/error response on, say, page 3 must not make a 2-page
+        PARTIAL catalog look like a complete one to callers that cache it.
+        """
+        service = _service()
+
+        page1 = {
+            'products': {
+                'pageInfo': {'hasNextPage': True, 'endCursor': 'cursor-1'},
+                'edges': [{'node': _product_node(
+                    legacyResourceId='111', handle='beer-one',
+                )}],
+            }
+        }
+        page2 = {
+            'products': {
+                'pageInfo': {'hasNextPage': True, 'endCursor': 'cursor-2'},
+                'edges': [{'node': _product_node(
+                    legacyResourceId='222', handle='beer-two',
+                )}],
+            }
+        }
+
+        with patch.object(service, '_graphql_request') as mock_gql:
+            # Two good pages accumulate 2 products, then the 3rd request
+            # fails (Shopify THROTTLED, timeout, etc.) — simulated as None,
+            # the same falsy-return contract _graphql_request uses for any
+            # failure.
+            mock_gql.side_effect = [page1, page2, None]
+            products = service.get_active_products_rich()
+
+        self.assertEqual(mock_gql.call_count, 3)
         self.assertEqual(products, [])
 
 

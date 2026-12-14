@@ -926,7 +926,7 @@ export default {
     // Kaart & bediening
     like: 'Lekker',
     dislike: 'Niets voor mij',
-    skip: 'Ken ik niet',
+    skip: 'Overslaan',
     stampLike: 'Lekker',
     stampNope: 'Nee',
     favorite: 'Bewaar',
@@ -935,13 +935,19 @@ export default {
     order: 'Bestellen',
     checkins: '{{count}} check-ins',
     progress: '{{position}} / {{total}}',
-    hint: 'Sleep de kaart, of gebruik de knoppen.',
+    hint: 'Sleep de kaart of gebruik de knoppen.',
+    aboutTitle: 'Over dit bier',
+    infoLabel: 'Meer over dit bier',
+    closeInfo: 'Sluiten',
     swipeFailed: 'Opslaan lukte niet — probeer deze nog eens.',
     cartFailed: 'De winkelwagen vullen lukte niet. Probeer het opnieuw.',
 
     // Einde van het stapeltje
     doneTitle: "Dat was 'm voor vandaag",
-    doneBody: 'Je vond {{count}} bieren lekker. Zet ze meteen in je winkelwagen.',
+    doneBody: {
+      one: 'Je vond {{count}} bier lekker. Zet het meteen in je winkelwagen.',
+      other: 'Je vond {{count}} bieren lekker. Zet ze meteen in je winkelwagen.',
+    },
     doneNoLikes: 'Niets ertussen vandaag? Morgen staat er een nieuw stapeltje klaar.',
     fillCart: 'Zet in winkelwagen',
     fillCartNote: 'We openen de webshop met deze bieren in je winkelwagen.',
@@ -950,14 +956,20 @@ export default {
     likedShort: 'Mijn likes',
 
     // Instappunten (Ontdek + Home)
-    sectionRemaining: 'Nog {{count}} bieren vandaag',
+    sectionRemaining: {
+      one: 'Nog {{count}} bier vandaag',
+      other: 'Nog {{count}} bieren vandaag',
+    },
     sectionDoneTitle: 'Klaar voor vandaag ✓',
     sectionDoneSubtitle: 'Morgen staan er weer nieuwe klaar',
     promoLabel: 'Nieuw — Bierhoppen',
     promoBody: 'Swipe door ons assortiment en leer wat jij lekker vindt',
 
     // Gelikete bieren
-    likedCount: '{{count}} bieren',
+    likedCount: {
+      one: '{{count}} bier',
+      other: '{{count}} bieren',
+    },
     soldOut: 'Uitverkocht',
     unlike: 'Verwijderen',
     unlikeConfirm: 'Uit je likes halen?',

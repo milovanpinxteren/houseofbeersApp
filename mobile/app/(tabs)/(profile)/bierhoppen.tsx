@@ -16,7 +16,6 @@ import {
 } from '../../../src/components/ui';
 import {
   BierhoppenCardStack,
-  BierhoppenControls,
   BierhoppenStackHandle,
   canShareBeer,
   priceLabel,
@@ -488,13 +487,10 @@ export default function BierhoppenScreen() {
         }}
       />
 
-      <BierhoppenControls
-        onDislike={() => stackRef.current?.swipe('dislike')}
-        onSkip={() => stackRef.current?.swipe('skip')}
-        onLike={() => stackRef.current?.swipe('like')}
-      />
-
-      <Text style={styles.hint}>{t('swipe.hint')}</Text>
+      {/* The controls live ON the card now (floating over the photo). The
+          drag hint only shows before the member's very first swipe of the
+          day — after that the line's space goes to the photo. */}
+      {swipedToday === 0 && <Text style={styles.hint}>{t('swipe.hint')}</Text>}
     </Screen>
   );
 }

@@ -22,3 +22,4 @@ db.sqlite3
 # Static
 staticfiles/
 media/
+.dev_cache/

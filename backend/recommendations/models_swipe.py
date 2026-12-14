@@ -42,7 +42,12 @@ class SwipeSettings(models.Model):
     )
     excluded_product_types = models.TextField(
         blank=True,
-        default='',
+        # Live catalog check (2026-12-14): every one of the store's Fee
+        # lines (non-beer checkout surcharges) carries product_type 'Fee'
+        # or 'FeeFlex Fee'. Excluded by default so a fresh install doesn't
+        # need admin tuning before the deck is safe to ship; comparison is
+        # case-insensitive (see _csv_set), so this also covers 'Fee'.
+        default='fee,feeflex fee',
         help_text="Comma-separated Shopify product types to keep out of the deck",
     )
     excluded_tags = models.TextField(

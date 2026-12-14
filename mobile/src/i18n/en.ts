@@ -919,7 +919,7 @@ export default {
     // Card & controls
     like: 'Tasty',
     dislike: 'Not for me',
-    skip: "Don't know it",
+    skip: 'Skip',
     stampLike: 'Tasty',
     stampNope: 'Nope',
     favorite: 'Save',
@@ -928,13 +928,19 @@ export default {
     order: 'Order',
     checkins: '{{count}} check-ins',
     progress: '{{position}} / {{total}}',
-    hint: 'Drag the card, or use the buttons.',
+    hint: 'Drag the card or use the buttons.',
+    aboutTitle: 'About this beer',
+    infoLabel: 'More about this beer',
+    closeInfo: 'Close',
     swipeFailed: "That didn't save — give this one another go.",
     cartFailed: "We couldn't fill your cart. Please try again.",
 
     // End of the deck
     doneTitle: "That's it for today",
-    doneBody: 'You liked {{count}} beers. Put them straight in your cart.',
+    doneBody: {
+      one: 'You liked {{count}} beer. Put it straight in your cart.',
+      other: 'You liked {{count}} beers. Put them straight in your cart.',
+    },
     doneNoLikes: 'Nothing for you today? A fresh stack is ready tomorrow.',
     fillCart: 'Fill my cart',
     fillCartNote: 'We open the shop with these beers in your cart.',
@@ -943,14 +949,20 @@ export default {
     likedShort: 'My likes',
 
     // Entry points (Discover + Home)
-    sectionRemaining: '{{count}} beers left today',
+    sectionRemaining: {
+      one: '{{count}} beer left today',
+      other: '{{count}} beers left today',
+    },
     sectionDoneTitle: 'Done for today ✓',
     sectionDoneSubtitle: 'New beers waiting tomorrow',
     promoLabel: 'New — Bierhoppen',
     promoBody: 'Swipe through our range and learn what you like',
 
     // Liked beers
-    likedCount: '{{count}} beers',
+    likedCount: {
+      one: '{{count}} beer',
+      other: '{{count}} beers',
+    },
     soldOut: 'Sold out',
     unlike: 'Remove',
     unlikeConfirm: 'Remove from your likes?',

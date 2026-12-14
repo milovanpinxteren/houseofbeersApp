@@ -20,6 +20,7 @@ from recommendations.models_swipe import (BeerSwipe, SwipeDeck, SwipeEvent,
                                           SwipeSettings, UserTasteProfile)
 from recommendations import services_swipe
 from recommendations.services_swipe import (RICH_PRODUCT_CACHE_KEY,
+                                            CatalogUnavailable,
                                             get_feedback_payload,
                                             get_or_create_deck,
                                             record_swipe)
@@ -91,7 +92,9 @@ class SwipeSettingsTests(SwipeTestBase):
         self.assertEqual(cfg.skip_cooldown_days, 14)
         self.assertTrue(cfg.enabled)
         self.assertEqual(cfg.excluded_tags, 'app-only,app-archived,presale')
-        self.assertEqual(cfg.excluded_product_types, '')
+        # Fees ('Fee'/'FeeFlex Fee' product_type) are excluded out of the
+        # box — comparison is case-insensitive via _csv_set.
+        self.assertEqual(cfg.excluded_product_types, 'fee,feeflex fee')
 
     def test_singleton_always_pk_one(self):
         first = SwipeSettings.load()
@@ -143,8 +146,11 @@ class DeckGenerationTests(SwipeTestBase):
                     'description', 'product_url', 'country', 'volume',
                     'cart_url', 'is_favorite'):
             self.assertIn(key, card)
-        self.assertTrue(card['cart_url'].startswith('https://houseofbeers.nl/cart/'))
-        self.assertTrue(card['cart_url'].endswith('?attributes[source]=app-bierhoppen'))
+        # Per-beer link is the ADDITIVE /cart/add form, never a replacing
+        # /cart/<variant>:<qty> permalink (PO decision 2026-12-14).
+        self.assertTrue(card['cart_url'].startswith('https://houseofbeers.nl/cart/add?id='))
+        self.assertIn('&quantity=1', card['cart_url'])
+        self.assertTrue(card['cart_url'].endswith('&attributes[source]=app-bierhoppen'))
         self.assertFalse(card['is_favorite'])
 
     def test_deck_is_stable_across_requests(self):
@@ -201,6 +207,83 @@ class ColdStartTests(SwipeTestBase):
 
         deck = get_or_create_deck(self.user)
         self.assertEqual(set(deck.product_ids), {'1001', '1003'})
+
+
+class CatalogUnavailableTests(SwipeTestBase):
+    """
+    An empty rich-product CATALOG (cold cache + failed Shopify fetch) must
+    never persist a SwipeDeck — that would strand the member with an empty
+    deck for the rest of the day even once the catalog heals. An empty POOL
+    for one member because a healthy catalog is fully excluded/swiped is a
+    different, legitimate case and must still persist as before.
+    """
+
+    def _mock_empty_catalog(self):
+        return patch('users.services.shopify.ShopifyService')
+
+    def test_empty_catalog_raises_and_persists_nothing(self):
+        cache.clear()  # no primed rich cache -> _get_rich_products falls through to a live fetch
+        with self._mock_empty_catalog() as MockService:
+            MockService.return_value.get_active_products_rich.return_value = []
+            with self.assertRaises(CatalogUnavailable):
+                get_or_create_deck(self.user)
+        self.assertFalse(SwipeDeck.objects.filter(user=self.user).exists())
+
+    def test_deck_view_reports_disabled_when_catalog_unavailable(self):
+        cache.clear()
+        with self._mock_empty_catalog() as MockService:
+            MockService.return_value.get_active_products_rich.return_value = []
+            response = self.client.get('/api/recommendations/swipe/deck/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'enabled': False})
+        self.assertFalse(SwipeDeck.objects.filter(user=self.user).exists())
+
+    def test_next_request_creates_a_real_deck_once_cache_heals(self):
+        cache.clear()
+        with self._mock_empty_catalog() as MockService:
+            MockService.return_value.get_active_products_rich.return_value = []
+            first = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertEqual(first.json(), {'enabled': False})
+        self.assertFalse(SwipeDeck.objects.exists())
+
+        prime_cache(self.products)  # cache heals
+        second = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertTrue(second.json()['enabled'])
+        self.assertEqual(len(second.json()['cards']), 15)
+        self.assertTrue(SwipeDeck.objects.filter(user=self.user).exists())
+
+    def test_record_swipe_surfaces_catalog_unavailable_as_value_error(self):
+        cache.clear()
+        with self._mock_empty_catalog() as MockService:
+            MockService.return_value.get_active_products_rich.return_value = []
+            with self.assertRaises(ValueError):
+                record_swipe(self.user, '1000', 'like')
+        self.assertFalse(SwipeDeck.objects.exists())
+
+    def test_swipe_post_is_a_400_when_catalog_unavailable(self):
+        cache.clear()
+        with self._mock_empty_catalog() as MockService:
+            MockService.return_value.get_active_products_rich.return_value = []
+            response = self.client.post('/api/recommendations/swipe/', {
+                'product_id': '1000', 'verdict': 'like',
+            }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('error', response.json())
+
+    def test_exhausted_pool_with_healthy_catalog_still_persists_a_deck(self):
+        """Every product excluded by tag => empty POOL, non-empty CATALOG."""
+        cfg = SwipeSettings.load()
+        cfg.excluded_tags = 'bier'  # every fixture product carries this tag
+        cfg.save()
+
+        response = self.client.get('/api/recommendations/swipe/deck/')
+        data = response.json()
+        self.assertTrue(data['enabled'])
+        self.assertEqual(data['cards'], [])
+        self.assertTrue(
+            SwipeDeck.objects.filter(user=self.user, date=timezone.localdate()).exists()
+        )
 
 
 class ScoredDeckTests(SwipeTestBase):
@@ -319,6 +402,96 @@ class ExclusionTests(SwipeTestBase):
         cfg.excluded_product_types = 'merchandise, glaswerk'
         cfg.save()
         self.assertNotIn('1004', self._pool_ids())
+
+    def test_default_settings_exclude_fee_product_type(self):
+        """Fee/FeeFlex Fee is excluded out of the box, no admin tuning needed."""
+        products = [make_product(i) for i in range(5)]
+        products[0]['product_type'] = 'Fee'
+        products[1]['product_type'] = 'FeeFlex Fee'
+        prime_cache(products)
+        pool = self._pool_ids()
+        self.assertNotIn('1000', pool)
+        self.assertNotIn('1001', pool)
+        self.assertIn('1002', pool)
+
+
+class MinimumCardDataTests(SwipeTestBase):
+    """
+    A card with zero judgeable beer data (no style, no abv, no untappd
+    rating) teaches us nothing and looks broken — this is how pure
+    glassware/merch (e.g. "3 Fonteinen glas groot": empty style, no abv, no
+    untappd data) slips through the structural requires_shipping filter.
+    Title matching is deliberately never used: many real beers have
+    "glas"/"glass" in the title.
+    """
+
+    def _pool_ids(self, products):
+        prime_cache(products)
+        SwipeDeck.objects.all().delete()
+        cfg = SwipeSettings.load()
+        pool = services_swipe._candidate_pool(
+            self.user, services_swipe._get_rich_products(), cfg
+        )
+        return {str(p['id']) for p in pool}
+
+    def _no_data_product(self, index):
+        product = make_product(index, style='')
+        product['abv'] = None
+        product['untappd_rating'] = None
+        return product
+
+    def test_product_with_zero_judgeable_data_is_excluded(self):
+        products = [make_product(i) for i in range(4)]
+        products[0] = self._no_data_product(0)
+        pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+        self.assertIn('1001', pool)
+
+    def test_product_with_only_style_stays_in(self):
+        products = [make_product(i) for i in range(4)]
+        products[0] = self._no_data_product(0)
+        products[0]['style'] = 'Glaswerk'
+        pool = self._pool_ids(products)
+        self.assertIn('1000', pool)
+
+    def test_product_with_only_abv_stays_in(self):
+        products = [make_product(i) for i in range(4)]
+        products[0] = self._no_data_product(0)
+        products[0]['abv'] = 6.5
+        pool = self._pool_ids(products)
+        self.assertIn('1000', pool)
+
+    def test_product_with_only_untappd_rating_stays_in(self):
+        products = [make_product(i) for i in range(4)]
+        products[0] = self._no_data_product(0)
+        products[0]['untappd_rating'] = 4.2
+        pool = self._pool_ids(products)
+        self.assertIn('1000', pool)
+
+    def test_skip_count_is_logged_once_per_pool_build(self):
+        products = [make_product(i) for i in range(4)]
+        products[0] = self._no_data_product(0)
+        products[1] = self._no_data_product(1)
+        with patch.object(services_swipe.logger, 'info') as mock_info:
+            pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+        self.assertNotIn('1001', pool)
+        skip_logs = [
+            call for call in mock_info.call_args_list
+            if 'no judgeable beer data' in str(call)
+        ]
+        self.assertEqual(len(skip_logs), 1)
+        self.assertIn('2', str(skip_logs[0]))
+
+    def test_no_log_when_nothing_is_skipped(self):
+        products = [make_product(i) for i in range(4)]
+        with patch.object(services_swipe.logger, 'info') as mock_info:
+            self._pool_ids(products)
+        skip_logs = [
+            call for call in mock_info.call_args_list
+            if 'no judgeable beer data' in str(call)
+        ]
+        self.assertEqual(skip_logs, [])
 
 
 class RecordSwipeTests(SwipeTestBase):
@@ -539,8 +712,10 @@ class LikedListTests(SwipeTestBase):
         )
         for beer in body['beers']:
             self.assertTrue(beer['buyable'])
+            self.assertTrue(beer['cart_url'].startswith(
+                'https://houseofbeers.nl/cart/add?id='))
             self.assertTrue(beer['cart_url'].endswith(
-                '?attributes[source]=app-bierhoppen'))
+                '&attributes[source]=app-bierhoppen'))
             self.assertIn('liked_at', beer)
             self.assertIn('is_favorite', beer)
             # Catalogue extras the mobile LikedBeer type expects

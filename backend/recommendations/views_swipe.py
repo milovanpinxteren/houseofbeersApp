@@ -20,6 +20,7 @@ from .models_swipe import BeerSwipe, SwipeDeck, SwipeSettings
 from .services_swipe import (
     LIKED_LIST_CAP,
     VALID_VERDICTS,
+    CatalogUnavailable,
     deck_state,
     get_or_create_deck,
     product_style,
@@ -37,10 +38,22 @@ CART_SOURCE = 'app-bierhoppen'
 
 
 def _cart_url(variant_id) -> str:
+    """
+    Per-beer "Bestellen" link: ADDITIVE cart add (`/cart/add?id=...`), which
+    appends to whatever is already in the member's webshop cart and lands on
+    the cart page. Deliberately NOT a `/cart/<variant>:<qty>` permalink —
+    those REPLACE the whole cart and jump to checkout, which is wrong for a
+    single-beer tap mid-deck (PO decision 2026-12-14). The bulk liked-cart
+    endpoint below still uses the permalink form: "vul je winkelwagen" is a
+    whole-cart intent, same as the favorites/sixpack flows.
+    """
     variant_id = str(variant_id or '')
     if not variant_id:
         return None
-    return f"{SHOP_BASE_URL}/cart/{variant_id}:1?attributes[source]={CART_SOURCE}"
+    return (
+        f"{SHOP_BASE_URL}/cart/add?id={variant_id}&quantity=1"
+        f"&attributes[source]={CART_SOURCE}"
+    )
 
 
 def _favorite_variants(user) -> set:
@@ -109,7 +122,15 @@ class SwipeDeckView(APIView):
             return Response({'enabled': False})
 
         user = request.user
-        deck = get_or_create_deck(user)
+        try:
+            deck = get_or_create_deck(user)
+        except CatalogUnavailable:
+            # Catalog cache is cold/empty (e.g. after a Shopify outage) —
+            # same quiet response as the kill switch; the app already
+            # renders nothing for it. The next request regenerates once the
+            # cache heals, instead of being stuck with an empty deck we'd
+            # otherwise have persisted for the rest of the day.
+            return Response({'enabled': False})
         cached = products_by_id()
         remaining, swiped = deck_state(user, deck, cached)
 
