@@ -1012,6 +1012,9 @@ export default {
     // Compact pill button in the slim swipe header; Button already renders
     // the label uppercase.
     exitButtonShort: 'Pack ({{count}})',
+    // Locked state of the same button: says how many swipes are still
+    // needed instead of a dead button with no explanation.
+    exitButtonLocked: '{{count}} more swipes',
     exitHintDisabled: 'Swipe at least 5 to build a pack',
     exitHintEnabled: 'The more you swipe, the better your pack.',
     goToFormButton: 'Build my pack',

@@ -249,11 +249,19 @@ export function BierhoppenCard({
   actions,
   onInfo,
   overlayHint,
+  contentOpacity,
 }: {
   card: SwipeCard;
   actions?: CardActionProps;
   /** Opens the description overlay. Omit (peek card) to hide the ⓘ. */
   onInfo?: () => void;
+  /**
+   * Press-and-hold "peek at the label": the stack drives this Animated
+   * value to ~0 while the card is held so the title/meta block and its
+   * scrim stop covering the bottle label, and back to 1 on release. The
+   * peek card never receives it.
+   */
+  contentOpacity?: Animated.Value;
   /**
    * Optional translucent pill over the lower photo area, above the
    * title/text block — the guest funnel's "swipe at least 5" hint used to
@@ -332,12 +340,21 @@ export function BierhoppenCard({
         style={styles.topScrim}
         pointerEvents="none"
       />
-      <LinearGradient
-        colors={['rgba(12,10,8,0)', 'rgba(12,10,8,0.62)', 'rgba(12,10,8,0.96)']}
-        locations={[0, 0.4, 1]}
-        style={styles.bottomScrim}
+      {/* Scrim + text fade together on press-and-hold (contentOpacity, set
+          by the stack): the title/meta often sits exactly over the bottle
+          label, and holding the card is the natural "let me see the label"
+          gesture. */}
+      <Animated.View
+        style={[StyleSheet.absoluteFill, { opacity: contentOpacity ?? 1 }]}
         pointerEvents="none"
-      />
+      >
+        <LinearGradient
+          colors={['rgba(12,10,8,0)', 'rgba(12,10,8,0.62)', 'rgba(12,10,8,0.96)']}
+          locations={[0, 0.4, 1]}
+          style={styles.bottomScrim}
+          pointerEvents="none"
+        />
+      </Animated.View>
 
       {/* Tap-to-cycle hit area: TWO fixed zones (left = prev, right = next)
           via flex, not a single zone with coordinate math — on
@@ -387,7 +404,7 @@ export function BierhoppenCard({
 
       {/* ⓘ in the card's top-right corner (Milo), clear of the content block;
           the NOPE stamp is nudged down so the two never collide. */}
-      {!!card.description && onInfo && (
+      {(!!card.description || (card.description_items?.length ?? 0) > 0) && onInfo && (
         <Pressable
           onPress={onInfo}
           hitSlop={10}
@@ -402,17 +419,23 @@ export function BierhoppenCard({
           clear of the title/text block beneath it. Never intercepts
           touches; disappears outright once `overlayHint` is omitted. */}
       {!!overlayHint && (
-        <View style={styles.overlayHintWrap} pointerEvents="none">
+        <Animated.View
+          style={[styles.overlayHintWrap, { opacity: contentOpacity ?? 1 }]}
+          pointerEvents="none"
+        >
           <View style={styles.overlayHintPill}>
             <Text style={styles.overlayHintText}>{overlayHint}</Text>
           </View>
-        </View>
+        </Animated.View>
       )}
 
       {/* Compact content block: title plus ONE combined line — meta text
           flex-shrinks with an ellipsis while price and rating stay pinned
           on the right, so they never truncate at 390px. */}
-      <View style={styles.content} pointerEvents="box-none">
+      <Animated.View
+        style={[styles.content, { opacity: contentOpacity ?? 1 }]}
+        pointerEvents="box-none"
+      >
         <Text style={styles.title} numberOfLines={2}>
           {card.title}
         </Text>
@@ -440,7 +463,7 @@ export function BierhoppenCard({
             </View>
           )}
         </View>
-      </View>
+      </Animated.View>
 
       {/* Reels-style action rail on the card's right edge — between the ⓘ
           up top and the swipe controls down below, over the photo. */}
@@ -547,27 +570,37 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
     // leaving the bottom half empty — there the card runs down to its
     // small bottom margin instead (PO feedback 2026-12-15).
     const isPortraitViewport = height > width;
+    const webStackHeight =
+      props.availableHeight != null
+        ? Math.max(
+            WEB_STACK_MIN_HEIGHT,
+            isPortraitViewport
+              ? props.availableHeight
+              : Math.min(
+                  props.availableHeight,
+                  (measuredWidth ?? Math.min(width, WEB_STACK_MAX_CONTENT_WIDTH)) *
+                    WEB_STACK_ASPECT_CAP
+                )
+          )
+        : clamp(
+            height - WEB_STACK_FALLBACK_CHROME_RESERVE,
+            WEB_STACK_MIN_HEIGHT,
+            WEB_STACK_FALLBACK_MAX_HEIGHT
+          );
+    // GOTCHA (found live 2026-12-15): `flex: 0` + `height` is NOT enough on
+    // react-native-web — it compiles to CSS `flex: 0 1 0%`, and on the
+    // column axis flex-basis 0% BEATS the height property, so a collapsed
+    // parent squashed the card to its 300px floor no matter what height we
+    // computed (inline style said 599px, rendered box was 300px). The
+    // explicit flexBasis (plus shrink 0) is what actually makes the
+    // computed height stick.
     const stackSizeStyle =
       Platform.OS === 'web'
         ? {
-            flex: 0 as const,
-            height:
-              props.availableHeight != null
-                ? Math.max(
-                    WEB_STACK_MIN_HEIGHT,
-                    isPortraitViewport
-                      ? props.availableHeight
-                      : Math.min(
-                          props.availableHeight,
-                          (measuredWidth ?? Math.min(width, WEB_STACK_MAX_CONTENT_WIDTH)) *
-                            WEB_STACK_ASPECT_CAP
-                        )
-                  )
-                : clamp(
-                    height - WEB_STACK_FALLBACK_CHROME_RESERVE,
-                    WEB_STACK_MIN_HEIGHT,
-                    WEB_STACK_FALLBACK_MAX_HEIGHT
-                  ),
+            flexGrow: 0,
+            flexShrink: 0,
+            flexBasis: webStackHeight,
+            height: webStackHeight,
           }
         : null;
     const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
@@ -581,9 +614,44 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
     // place while the card flies off and the next one slides up. One shared
     // Animated.Value, reset on every commit so a rapid second swipe simply
     // restarts the flash instead of queuing. Deliberately subtle (PO:
-    // "too flashy, less screaming") — peak opacity 0.10, quick 60ms fade in.
+    // "too flashy, less screaming") — peak opacity 0.10, and a slow
+    // breathe-in/breathe-out envelope (~260ms up, ~950ms down).
     const flash = useRef(new Animated.Value(0)).current;
     const [flashColor, setFlashColor] = useState<string>(colors.success);
+
+    // Press-and-hold "peek at the label" (PO 2026-12-15): after a short
+    // hold threshold (so ordinary taps never flicker the text), the top
+    // card's title/meta block + scrim fade to near-zero until release —
+    // the text often sits exactly over the bottle label. Driven here on
+    // the container's plain touch handlers (NOT the PanResponder: grant
+    // only fires once a real drag passes the activation offset, while a
+    // motionless hold must fade too).
+    const holdFade = useRef(new Animated.Value(1)).current;
+    const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const HOLD_FADE_DELAY_MS = 150;
+    function handleHoldStart() {
+      if (holdTimer.current) clearTimeout(holdTimer.current);
+      holdTimer.current = setTimeout(() => {
+        Animated.timing(holdFade, {
+          toValue: 0.05,
+          duration: 220,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: FLASH_NATIVE_DRIVER,
+        }).start();
+      }, HOLD_FADE_DELAY_MS);
+    }
+    function handleHoldEnd() {
+      if (holdTimer.current) {
+        clearTimeout(holdTimer.current);
+        holdTimer.current = null;
+      }
+      Animated.timing(holdFade, {
+        toValue: 1,
+        duration: 260,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: FLASH_NATIVE_DRIVER,
+      }).start();
+    }
     // react-native-web has no native driver; native platforms can run this
     // opacity-only animation on it since (unlike `pan`) nothing here is fed
     // by PanResponder's Animated.event.
@@ -598,16 +666,18 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
       setFlashColor(color);
       flash.stopAnimation();
       flash.setValue(0);
+      // PO-tuned 2026-12-15: the AMOUNT of colour (0.10) is right, but it
+      // should breathe, not pop — a slow swell in and a long ease out.
       Animated.sequence([
         Animated.timing(flash, {
           toValue: 0.1,
-          duration: 60,
-          easing: Easing.out(Easing.quad),
+          duration: 260,
+          easing: Easing.inOut(Easing.quad),
           useNativeDriver: FLASH_NATIVE_DRIVER,
         }),
         Animated.timing(flash, {
           toValue: 0,
-          duration: 450,
+          duration: 950,
           easing: Easing.out(Easing.quad),
           useNativeDriver: FLASH_NATIVE_DRIVER,
         }),
@@ -804,6 +874,9 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
       <View
         style={[styles.stack, styles.webNoOverscroll, stackSizeStyle]}
         onLayout={handleStackLayout}
+        onTouchStart={handleHoldStart}
+        onTouchEnd={handleHoldEnd}
+        onTouchCancel={handleHoldEnd}
         {...responder.panHandlers}
       >
         {next && (
@@ -839,6 +912,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
             card={top}
             onInfo={() => setInfoOpen(true)}
             overlayHint={props.overlayHint}
+            contentOpacity={holdFade}
             actions={
               props.hideActions
                 ? undefined
@@ -920,7 +994,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
         {/* Description overlay — a lightweight bottom sheet inside the card
             area. The backdrop Pressable swallows every touch, so the deck
             cannot be dragged while reading (shouldDrag/swipe also guard). */}
-        {infoOpen && !!top.description && (
+        {infoOpen && (!!top.description || (top.description_items?.length ?? 0) > 0) && (
           <View style={styles.infoOverlay}>
             <Pressable
               style={StyleSheet.absoluteFill}
@@ -940,7 +1014,22 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
                 </Pressable>
               </View>
               <ScrollView style={styles.infoScroll} showsVerticalScrollIndicator={false}>
-                <Text style={styles.infoBody}>{top.description}</Text>
+                {!!top.description && (
+                  <Text style={styles.infoBody}>{top.description}</Text>
+                )}
+                {/* "Productdetails" bullets — parsed server-side from the
+                    description's <ul>, rendered as a native list instead of
+                    flattened prose (PO 2026-12-15). */}
+                {(top.description_items?.length ?? 0) > 0 && (
+                  <View style={styles.infoList}>
+                    {top.description_items!.map((item, index) => (
+                      <View key={index} style={styles.infoListRow}>
+                        <Text style={styles.infoListBullet}>•</Text>
+                        <Text style={styles.infoListText}>{item}</Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
               </ScrollView>
             </View>
           </View>
@@ -1027,14 +1116,13 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 3,
   },
-  // Lower photo area, comfortably above the content block (which starts
-  // `content.bottom` from the card's bottom edge and can run ~100px tall
-  // with a two-line title) — "above the title/text block", not touching it.
+  // Near the TOP of the photo (PO 2026-12-15), just under the segment
+  // indicator bars and clear of the ⓘ circle in the top-right corner.
   overlayHintWrap: {
     position: 'absolute',
     left: spacing.lg,
     right: spacing.lg,
-    bottom: 185,
+    top: 44,
     alignItems: 'center',
   },
   overlayHintPill: {
@@ -1252,6 +1340,27 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: colors.textMuted,
     paddingBottom: spacing.sm,
+  },
+  infoList: {
+    marginTop: spacing.xs,
+    paddingBottom: spacing.sm,
+    gap: 6,
+  },
+  infoListRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    alignItems: 'flex-start',
+  },
+  infoListBullet: {
+    color: colors.primary,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  infoListText: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: colors.textMuted,
   },
   // Dragging must not start a text selection or an HTML image drag, and a
   // horizontal drag must not become an iOS Safari rubber-band / pull-to-

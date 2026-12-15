@@ -34,6 +34,12 @@ export interface SwipeCard {
   image_urls?: string[];
   /** May be an empty string. */
   description: string;
+  /**
+   * Plain-text bullet items parsed from the description's <ul> (the
+   * "Productdetails" block) — the ⓘ overlay renders these as a native
+   * list under the prose. Optional on older cached payloads.
+   */
+  description_items?: string[];
   product_url: string;
   /**
    * Single-beer cart permalink (carries the app-bierhoppen source attribute).

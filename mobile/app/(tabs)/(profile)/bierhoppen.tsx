@@ -6,9 +6,11 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { useLanguage } from '../../../src/context/LanguageContext';
@@ -75,11 +77,34 @@ export default function BierhoppenScreen() {
   const stackRef = useRef<BierhoppenStackHandle>(null);
 
   // Real vertical space left for the stack (web only — see the sizing
-  // comment in BierhoppenCard.tsx), measured by the wrapper View around the
-  // stack below. Undefined until that View's first layout pass.
+  // comment in BierhoppenCard.tsx). The wrapper's own layout height is NOT
+  // trusted on its own: a non-stretching ancestor collapses it to content
+  // height and locks the card at its minimum (seen live 2026-12-15 on the
+  // guest flow). We take the larger of the flex measurement and the
+  // viewport-derived space (wrapper top → viewport bottom minus the tab
+  // bar + margin), so whichever chain is honest wins.
+  const { height: windowHeight } = useWindowDimensions();
+  const stackWrapRef = useRef<View>(null);
   const [availableHeight, setAvailableHeight] = useState<number | undefined>(undefined);
+  // Conservative tab-bar + margin allowance for the FALLBACK path only.
+  const STACK_BOTTOM_INSET = 110;
+  // Above this, the flex chain is clearly stretching (not collapsed to
+  // content) and its measurement is authoritative — unlike the viewport
+  // estimate it knows exactly where the tab bar starts. A plain max()
+  // here let the viewport guess overshoot and push the card BEHIND the
+  // tab bar (PO 2026-12-15).
+  const FLEX_TRUSTED_MIN = 360;
   function handleStackWrapLayout(e: LayoutChangeEvent) {
-    setAvailableHeight(e.nativeEvent.layout.height);
+    const layoutHeight = e.nativeEvent.layout.height;
+    if (layoutHeight >= FLEX_TRUSTED_MIN) {
+      setAvailableHeight(layoutHeight);
+      return;
+    }
+    stackWrapRef.current?.measureInWindow((_x, y) => {
+      const viewportDerived = windowHeight - y - STACK_BOTTOM_INSET;
+      const avail = Math.max(layoutHeight, viewportDerived);
+      if (avail > 0) setAvailableHeight(avail);
+    });
   }
 
   // Today's deck as the Ontdek entry card last saw it. Seeding state from it
@@ -475,6 +500,14 @@ export default function BierhoppenScreen() {
 
   return (
     <Screen scroll={false} maxContentWidth={520}>
+      {/* Same warm gradient band the guest funnel got (PO 2026-12-15:
+          members too) — lifts the top of the page out of the flat
+          near-black; purely decorative, full-bleed past the column. */}
+      <LinearGradient
+        colors={['#2a2118', 'rgba(12, 10, 8, 0)']}
+        style={styles.headerGradient}
+        pointerEvents="none"
+      />
       <View style={styles.topRow}>
         <Text style={styles.progress}>
           {t('swipe.progress', { position, total })}
@@ -489,7 +522,7 @@ export default function BierhoppenScreen() {
         </Pressable>
       </View>
 
-      <View style={styles.stackWrap} onLayout={handleStackWrapLayout}>
+      <View ref={stackWrapRef} style={styles.stackWrap} onLayout={handleStackWrapLayout}>
         <BierhoppenCardStack
           ref={stackRef}
           cards={cards}
@@ -543,6 +576,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingTop: spacing.sm,
     paddingBottom: spacing.sm,
+  },
+  headerGradient: {
+    position: 'absolute',
+    top: 0,
+    // Far past the content column on both sides → reads full-bleed on
+    // desktop too (same treatment as the guest funnel's header band).
+    left: -1000,
+    right: -1000,
+    height: 150,
   },
   progress: {
     ...type.label,

@@ -8,9 +8,11 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { t } from '../../i18n';
 import { colors, spacing, borderRadius, fonts, type } from '../../theme/colors';
@@ -92,6 +94,12 @@ const DEAL_MORE_COUNT = 10;
 // the inline mini-signup's message agrees with the server.
 const PASSWORD_MIN_LENGTH = 8;
 
+// Breathing room under the card stack: the card runs from the header down
+// to this margin above the viewport bottom (PO 2026-12-15: a REAL safety
+// margin, not a sliver — browser UI edges and rounded phone corners eat
+// into the last pixels).
+const STACK_BOTTOM_INSET = spacing.lg + 8;
+
 /**
  * Quiet brand presence on every stage past the intro (which already has the
  * big logo) — small, centered, purely decorative. Lives OUTSIDE the
@@ -115,12 +123,31 @@ export default function GuestBierhoppenFlow() {
   const signupPasswordRef = useRef<TextInput>(null);
 
   // Real vertical space left for the stack on the swiping stage (web only —
-  // see the sizing comment in BierhoppenCard.tsx), measured by the wrapper
-  // View around the stack below. Undefined until that View's first layout.
+  // see the sizing comment in BierhoppenCard.tsx). NOT the wrapper's own
+  // layout height: when any ancestor fails to stretch (ScrollView content,
+  // web flex quirks) the wrapper collapses to its content height and the
+  // card locks at its 300px minimum in a feedback loop (seen live
+  // 2026-12-15, card floating in the top third). The space that truly
+  // exists is "wrapper top → viewport bottom", so measure the wrapper's
+  // viewport position instead.
+  const { height: windowHeight } = useWindowDimensions();
+  const stackWrapRef = useRef<View>(null);
   const [availableHeight, setAvailableHeight] = useState<number | undefined>(undefined);
-  function handleStackWrapLayout(e: LayoutChangeEvent) {
-    setAvailableHeight(e.nativeEvent.layout.height);
+  function measureStackSpace() {
+    stackWrapRef.current?.measureInWindow((_x, y) => {
+      const avail = windowHeight - y - STACK_BOTTOM_INSET;
+      if (avail > 0) setAvailableHeight(avail);
+    });
   }
+  function handleStackWrapLayout(_e: LayoutChangeEvent) {
+    measureStackSpace();
+  }
+  // A window resize changes the viewport but may not re-fire the wrapper's
+  // onLayout (its own box can stay the same size) — re-measure explicitly.
+  useEffect(() => {
+    measureStackSpace();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowHeight]);
 
   // ---- Session state (persisted to localStorage, see guestSession.ts) ----
   const [token, setToken] = useState<string | null>(() => loadGuestSession()?.token ?? null);
@@ -530,26 +557,49 @@ export default function GuestBierhoppenFlow() {
             pakket and swipe string take up quite a lot of the screen") —
             everything else that used to live here moved either into this
             row (compact) or onto the card itself as `overlayHint` below. */}
+        {/* PO layout 2026-12-15: counter LEFT, logo CENTER, pack button
+            RIGHT — and the button says what it needs ("Nog 3 swipes")
+            until it unlocks ("Pakket (7)"). Counter and button get equal
+            flex so the logo stays truly centered. */}
+        {/* Warm gradient band behind the header: lifts the top of the page
+            out of the flat near-black (PO: "a bit more polished background,
+            gradient/different color topbar"). Stretches far past the
+            content column so it reads full-bleed; purely decorative. */}
+        <LinearGradient
+          colors={['#2a2118', 'rgba(12, 10, 8, 0)']}
+          style={styles.swipeHeaderGradient}
+          pointerEvents="none"
+        />
         <View style={styles.swipeHeaderRow}>
+          <Text style={styles.swipeHeaderProgress}>
+            {/* Progress counts UP (swiped/total) — "15 / 20" should read as
+                "how far am I", not "how much is left". */}
+            {t('guest.progressCompact', { count: swipedCount, total: cards.length })}
+          </Text>
           <Image
             source={require('../../../assets/logo.png')}
             style={styles.swipeHeaderLogo}
             resizeMode="contain"
           />
-          <Text style={styles.swipeHeaderProgress}>
-            {t('guest.progressCompact', { count: remaining.length, total: cards.length })}
-          </Text>
-          <Button
-            label={t('guest.exitButtonShort', { count: swipedCount })}
-            variant="secondary"
-            size="sm"
-            onPress={handleExitToForm}
-            disabled={!canExit}
-            style={styles.swipeHeaderPackButton}
-          />
+          <View style={styles.swipeHeaderRight}>
+            <Button
+              label={
+                canExit
+                  ? t('guest.exitButtonShort', { count: swipedCount })
+                  : t('guest.exitButtonLocked', {
+                      count: MIN_SWIPES_FOR_PACK - swipedCount,
+                    })
+              }
+              variant={canExit ? 'primary' : 'secondary'}
+              size="sm"
+              onPress={handleExitToForm}
+              disabled={!canExit}
+              style={styles.swipeHeaderPackButton}
+            />
+          </View>
         </View>
 
-        <View style={styles.stackWrap} onLayout={handleStackWrapLayout}>
+        <View ref={stackWrapRef} style={styles.stackWrap} onLayout={handleStackWrapLayout}>
           <BierhoppenCardStack
             ref={stackRef}
             cards={remaining}
@@ -1298,22 +1348,36 @@ const styles = StyleSheet.create({
   // button, one row, ~44px including its own vertical padding — replaces
   // the old logo block + progress line + exit button + two hint lines so
   // the card stack below gets nearly all the freed height.
+  swipeHeaderGradient: {
+    position: 'absolute',
+    top: 0,
+    // Far past the content column on both sides so the band reads
+    // full-bleed on desktop too (the column is centered at max 520).
+    left: -1000,
+    right: -1000,
+    height: 150,
+  },
   swipeHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    paddingTop: spacing.xs,
-    paddingBottom: spacing.xs,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.md,
+    minHeight: 64,
   },
   swipeHeaderLogo: {
-    width: 84,
-    height: 28,
+    width: 120,
+    height: 42,
   },
   swipeHeaderProgress: {
     ...type.label,
     flex: 1,
-    textAlign: 'center',
+    textAlign: 'left',
+  },
+  swipeHeaderRight: {
+    flex: 1,
+    alignItems: 'flex-end',
   },
   swipeHeaderPackButton: {
     flexShrink: 0,

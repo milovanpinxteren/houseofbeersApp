@@ -1019,6 +1019,9 @@ export default {
     // Korte pil-knop in de slanke swipe-header; Button rendert het label al
     // in hoofdletters.
     exitButtonShort: 'Pakket ({{count}})',
+    // Vergrendelde staat van dezelfde knop: zegt hoeveel swipes er nog
+    // nodig zijn in plaats van een dode knop zonder uitleg.
+    exitButtonLocked: 'Nog {{count}} swipes',
     exitHintDisabled: 'Swipe er minstens 5 om een pakket te maken',
     exitHintEnabled: 'Hoe meer je swipet, hoe beter je pakket.',
     goToFormButton: 'Maak mijn pakket',
