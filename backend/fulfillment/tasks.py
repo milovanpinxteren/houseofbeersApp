@@ -99,18 +99,21 @@ def send_pickup_reminders():
 
     tomorrow = now.date() + timedelta(days=1)
 
-    from fulfillment.models import PickupClosure, PickupRSVP, PickupSchedule
+    from fulfillment.models import PickupRSVP
+    from fulfillment.pickup_days import PickupCalendar
 
-    schedule = PickupSchedule.objects.filter(
-        weekday=tomorrow.weekday(), active=True,
-    ).first()
+    # Via the calendar, not a bare weekday lookup: an extra opening day
+    # (PickupOpening) has no PickupSchedule row, so the old lookup returned
+    # None and this task skipped the evening before — people who had
+    # announced a pickup for 24 december would have heard nothing.
+    hours = PickupCalendar.for_date(tomorrow).hours_for(tomorrow)
     rsvps = (
         PickupRSVP.objects.filter(
             status=PickupRSVP.STATUS_ACTIVE, date=tomorrow,
         ).select_related('user')
     )
 
-    if schedule is None or PickupClosure.objects.filter(date=tomorrow).exists():
+    if hours is None:
         # Closed tomorrow. RSVPs can predate a closure (or a schedule edit);
         # don't invite people to a closed store, but make the conflict loud
         # so staff can reach out to them.
@@ -152,7 +155,7 @@ def send_pickup_reminders():
                 body=(
                     f'Je hebt aangegeven morgen ({_dutch_date(tomorrow)}) je '
                     f'bestelling af te halen. We zijn open van '
-                    f'{schedule.open_time:%H:%M} tot {schedule.close_time:%H:%M} '
+                    f'{hours[0]:%H:%M} tot {hours[1]:%H:%M} '
                     f'uur — Prior van Millstraat 2, Uden. Tot morgen!'
                 ),
                 data={'url': '/pickup'},

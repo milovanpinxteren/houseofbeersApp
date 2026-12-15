@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from fulfillment.models import (
-    PickupActionLog, PickupClosure, PickupRSVP, PickupSchedule,
+    PickupActionLog, PickupClosure, PickupOpening, PickupRSVP, PickupSchedule,
 )
 from fulfillment.services import shopify_sync
 from fulfillment.tasks import sync_pickup_action
@@ -123,6 +123,80 @@ class OfferedDaysTest(PickupBaseTest):
     def test_requires_auth(self):
         self.client.force_authenticate(user=None)
         self.assertEqual(self.client.get('/api/pickup/days/').status_code, 401)
+
+
+class ExtraOpeningDayTest(PickupBaseTest):
+    """
+    Dated openings outside the weekly schedule (PickupOpening).
+
+    Built for 24 and 31 december 2026: Thursdays, 10:00-16:00, while the
+    schedule only knows Friday and Saturday. Adding the weekday to
+    PickupSchedule instead would have handed out every January Thursday as
+    soon as the 21-day horizon reached them.
+    """
+
+    # A Thursday, comfortably inside the horizon from WEDNESDAY_9AM and
+    # clear of the noon-the-day-before cutoff.
+    THURSDAY = date(2026, 9, 24)
+
+    def test_extra_opening_day_is_offered_with_its_own_hours(self):
+        PickupOpening.objects.create(
+            date=self.THURSDAY, open_time=time(10, 0), close_time=time(16, 0),
+            reason='Kerstavond',
+        )
+        with freeze_now(WEDNESDAY_9AM):
+            days = {d['date']: d for d in get_offered_days()}
+        self.assertIn(self.THURSDAY, days)
+        self.assertEqual(days[self.THURSDAY]['open_time'], time(10, 0))
+        self.assertEqual(days[self.THURSDAY]['close_time'], time(16, 0))
+
+    def test_only_that_date_opens_not_every_thursday(self):
+        PickupOpening.objects.create(
+            date=self.THURSDAY, open_time=time(10, 0), close_time=time(16, 0),
+        )
+        with freeze_now(WEDNESDAY_9AM):
+            days = [d['date'] for d in get_offered_days()]
+        other_thursdays = [
+            d for d in days if d.weekday() == 3 and d != self.THURSDAY
+        ]
+        self.assertEqual(other_thursdays, [])
+
+    def test_closure_on_the_same_date_wins(self):
+        """One closure row cancels a planned opening without deleting it."""
+        PickupOpening.objects.create(
+            date=self.THURSDAY, open_time=time(10, 0), close_time=time(16, 0),
+        )
+        PickupClosure.objects.create(date=self.THURSDAY, reason='Toch dicht')
+        with freeze_now(WEDNESDAY_9AM):
+            days = [d['date'] for d in get_offered_days()]
+        self.assertNotIn(self.THURSDAY, days)
+
+    def test_no_openings_leaves_the_offer_exactly_as_before(self):
+        """The new table is inert while empty — the whole safety argument."""
+        with freeze_now(WEDNESDAY_9AM):
+            days = [d['date'] for d in get_offered_days()]
+        self.assertEqual(days, [
+            date(2026, 9, 18), date(2026, 9, 19),
+            date(2026, 9, 25), date(2026, 9, 26),
+            date(2026, 10, 2), date(2026, 10, 3),
+        ])
+
+    def test_rsvp_can_be_made_on_an_extra_opening_day(self):
+        PickupOpening.objects.create(
+            date=self.THURSDAY, open_time=time(10, 0), close_time=time(16, 0),
+        )
+        with freeze_now(WEDNESDAY_9AM):
+            response = self.client.post(
+                '/api/pickup/rsvp/',
+                {'date': self.THURSDAY.isoformat()}, format='json',
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(
+            PickupRSVP.objects.filter(
+                user=self.user, date=self.THURSDAY,
+                status=PickupRSVP.STATUS_ACTIVE,
+            ).exists()
+        )
 
 
 class LockedDaysTest(PickupBaseTest):
@@ -963,6 +1037,43 @@ class PickupReminderTest(PickupBaseTest):
         self.assertIn('10:00', delivery.body)
         self.assertIn('20:00', delivery.body)
         self.assertIsNotNone(delivery.sent_at)
+
+    def test_reminder_sent_for_an_extra_opening_day(self):
+        """
+        The silent failure this model could have caused: the task used to
+        look tomorrow up by WEEKDAY in PickupSchedule, so a Thursday opening
+        resolved to None and the whole run returned 'store closed tomorrow'
+        — no reminder for anyone who had announced a pickup on 24 december.
+        """
+        from fulfillment.tasks import send_pickup_reminders
+        thursday = date(2026, 9, 17)
+        PickupOpening.objects.create(
+            date=thursday, open_time=time(10, 0), close_time=time(16, 0),
+            reason='Kerstavond',
+        )
+        self.make_rsvp(thursday)
+        # Wednesday evening; tomorrow is that Thursday.
+        with self.freeze_task_now(datetime(2026, 9, 16, 18, 5)):
+            result = send_pickup_reminders()
+        self.assertEqual(result['sent'], 1)
+        delivery = self.deliveries().get()
+        self.assertIn('donderdag 17 september', delivery.body)
+        self.assertIn('10:00', delivery.body)
+        self.assertIn('16:00', delivery.body)
+
+    def test_no_reminder_when_a_closure_overrides_the_opening(self):
+        from fulfillment.tasks import send_pickup_reminders
+        thursday = date(2026, 9, 17)
+        PickupOpening.objects.create(
+            date=thursday, open_time=time(10, 0), close_time=time(16, 0),
+        )
+        PickupClosure.objects.create(date=thursday, reason='Toch dicht')
+        self.make_rsvp(thursday)
+        with self.freeze_task_now(datetime(2026, 9, 16, 18, 5)):
+            result = send_pickup_reminders()
+        self.assertEqual(result['skipped'], 'store closed tomorrow')
+        self.assertEqual(result['stranded_rsvps'], 1)
+        self.assertEqual(self.deliveries().count(), 0)
 
     def test_nothing_sent_before_send_hour(self):
         from fulfillment.tasks import send_pickup_reminders

@@ -56,6 +56,36 @@ class PickupClosure(models.Model):
         return f"{self.date} ({self.reason})" if self.reason else str(self.date)
 
 
+class PickupOpening(models.Model):
+    """An exception date on which pickup IS possible, outside the weekly schedule.
+
+    The mirror image of PickupClosure, and the reason it exists: the store
+    opens on days it is normally shut (24 and 31 december 2026 are Thursdays,
+    10:00-16:00, while the schedule only knows Friday and Saturday). Adding
+    the weekday to PickupSchedule is not a substitute — the offer runs 21
+    days ahead, so a Thursday row starts handing out January Thursdays within
+    a week and someone has to remember to take it out again.
+
+    A closure on the same date WINS: "we are shut" is the more explicit and
+    the safer statement, and it means one closure row can cancel a planned
+    extra opening without deleting anything.
+    """
+
+    date = models.DateField(unique=True)
+    open_time = models.TimeField()
+    close_time = models.TimeField()
+    reason = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ['date']
+        verbose_name = 'Extra openingsdag'
+        verbose_name_plural = 'Extra openingsdagen'
+
+    def __str__(self):
+        label = f"{self.date} {self.open_time:%H:%M}-{self.close_time:%H:%M}"
+        return f"{label} ({self.reason})" if self.reason else label
+
+
 class PickupRSVP(models.Model):
     """A member's announcement that they will pick up on a given date.
 

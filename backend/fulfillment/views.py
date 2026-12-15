@@ -7,7 +7,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import PickupClosure, PickupRSVP, PickupSchedule, PickupActionLog
+from .models import PickupRSVP, PickupActionLog
+from .pickup_days import PickupCalendar
 
 logger = logging.getLogger(__name__)
 
@@ -33,38 +34,33 @@ def _local_now():
 
 def get_offered_days():
     """
-    The pickup days currently on offer: the next DAYS_AHEAD calendar days
-    whose weekday has an active PickupSchedule, minus closure dates. A day
-    is offered until RSVP_CUTOFF_HOUR local on the day before it; today is
-    never offered (the warehouse needs the lead time).
+    The pickup days currently on offer: the next DAYS_AHEAD calendar days on
+    which the store is open (see PickupCalendar — the weekly schedule plus
+    dated extra openings, minus closures). A day is offered until
+    RSVP_CUTOFF_HOUR local on the day before it; today is never offered (the
+    warehouse needs the lead time).
     """
     now = _local_now()
     today = now.date()
     horizon = today + timedelta(days=DAYS_AHEAD)
 
-    schedules = {}
-    for schedule in PickupSchedule.objects.filter(active=True):
-        schedules.setdefault(schedule.weekday, schedule)
-    closures = set(
-        PickupClosure.objects.filter(
-            date__gte=today, date__lt=horizon
-        ).values_list('date', flat=True)
-    )
+    calendar = PickupCalendar.for_range(today, horizon)
 
     days = []
     for offset in range(DAYS_AHEAD):
         day = today + timedelta(days=offset)
-        schedule = schedules.get(day.weekday())
-        if not schedule or day in closures:
+        hours = calendar.hours_for(day)
+        if hours is None:
             continue
         if offset == 0:
             continue  # same-day announcements are not accepted
         if offset == 1 and now.hour >= RSVP_CUTOFF_HOUR:
             continue  # past the noon-the-day-before cutoff
+        open_time, close_time = hours
         days.append({
             'date': day,
-            'open_time': schedule.open_time,
-            'close_time': schedule.close_time,
+            'open_time': open_time,
+            'close_time': close_time,
         })
     return days
 
@@ -148,17 +144,16 @@ class PickupDaysView(APIView):
 
         locked_dates = sorted(rsvp_dates - offered_dates)
         if locked_dates:
-            schedules = {}
-            for schedule in PickupSchedule.objects.filter(active=True):
-                schedules.setdefault(schedule.weekday, schedule)
+            calendar = PickupCalendar.for_range(
+                locked_dates[0], locked_dates[-1] + timedelta(days=1))
             for day in locked_dates:
                 # Times are best effort: the schedule may have changed (or
                 # been deactivated) since the RSVP was made — null then.
-                schedule = schedules.get(day.weekday())
+                hours = calendar.hours_for(day)
                 days.append({
                     'date': day,
-                    'open_time': schedule.open_time if schedule else None,
-                    'close_time': schedule.close_time if schedule else None,
+                    'open_time': hours[0] if hours else None,
+                    'close_time': hours[1] if hours else None,
                     'rsvp': True,
                     'locked': True,
                 })

@@ -4,7 +4,9 @@ import logging
 from django.contrib import admin, messages
 from django.http import HttpResponse
 
-from .models import PickupSchedule, PickupClosure, PickupRSVP, PickupActionLog
+from .models import (
+    PickupSchedule, PickupClosure, PickupOpening, PickupRSVP, PickupActionLog,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +20,13 @@ class PickupScheduleAdmin(admin.ModelAdmin):
 @admin.register(PickupClosure)
 class PickupClosureAdmin(admin.ModelAdmin):
     list_display = ['date', 'reason']
+    date_hierarchy = 'date'
+
+
+@admin.register(PickupOpening)
+class PickupOpeningAdmin(admin.ModelAdmin):
+    """Extra openingsdagen — losse data buiten het weekrooster."""
+    list_display = ['date', 'open_time', 'close_time', 'reason']
     date_hierarchy = 'date'
 
 
