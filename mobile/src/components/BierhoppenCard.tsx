@@ -4,7 +4,6 @@ import {
   Easing,
   GestureResponderEvent,
   Image,
-  LayoutChangeEvent,
   PanResponder,
   Platform,
   Pressable,
@@ -214,12 +213,7 @@ export function BierhoppenCard({
     setImageIndex(0);
   }, [card.product_id]);
 
-  const tapZoneWidth = useRef(0);
   const touchStart = useRef<{ x: number; y: number; t: number } | null>(null);
-
-  function onTapZoneLayout(e: LayoutChangeEvent) {
-    tapZoneWidth.current = e.nativeEvent.layout.width;
-  }
 
   function handleTouchStart(e: GestureResponderEvent) {
     const { pageX, pageY } = e.nativeEvent;
@@ -230,7 +224,7 @@ export function BierhoppenCard({
     touchStart.current = null;
   }
 
-  function handleTouchEnd(e: GestureResponderEvent) {
+  function handleTouchEnd(direction: 'prev' | 'next', e: GestureResponderEvent) {
     const start = touchStart.current;
     touchStart.current = null;
     if (!start) return;
@@ -243,10 +237,8 @@ export function BierhoppenCard({
     // gesture before it ever reaches here).
     if (Math.abs(dx) > TAP_MAX_MOVEMENT || Math.abs(dy) > TAP_MAX_MOVEMENT) return;
     if (dt > TAP_MAX_DURATION_MS) return;
-    const width = tapZoneWidth.current || 1;
-    const ratio = e.nativeEvent.locationX / width;
     setImageIndex((i) => {
-      if (ratio < IMAGE_TAP_SPLIT) return Math.max(0, i - 1);
+      if (direction === 'prev') return Math.max(0, i - 1);
       return Math.min(images.length - 1, i + 1);
     });
   }
@@ -282,23 +274,36 @@ export function BierhoppenCard({
         pointerEvents="none"
       />
 
-      {/* Tap-to-cycle hit area: plain touch handlers, NOT a Pressable/
-          Touchable. A Touchable here would negotiate its own responder and
-          compete with the stack's PanResponder for the drag gesture; plain
-          onTouchStart/onTouchEnd just observe the same touch stream the
-          PanResponder already arbitrates (onStartShouldSetPanResponder is
-          false there, so taps always reach this layer, and a real drag past
-          the activation offset gets captured away before a tap would ever
-          fire). Sits below the ⓘ / rail / controls (no zIndex, they have
-          one) so those keep first claim on their own small hit areas. */}
+      {/* Tap-to-cycle hit area: TWO fixed zones (left = prev, right = next)
+          via flex, not a single zone with coordinate math — on
+          react-native-web, synthesized touch events leave
+          `nativeEvent.locationX` unreliable/undefined, so a ratio computed
+          from it is NaN and always resolves to "next". Each zone's
+          direction is baked into its handler via a closure instead. Plain
+          touch handlers, NOT a Pressable/Touchable: a Touchable here would
+          negotiate its own responder and compete with the stack's
+          PanResponder for the drag gesture; plain onTouchStart/onTouchEnd
+          just observe the same touch stream the PanResponder already
+          arbitrates (onStartShouldSetPanResponder is false there, so taps
+          always reach this layer, and a real drag past the activation
+          offset gets captured away before a tap would ever fire). Sits
+          below the ⓘ / rail / controls (no zIndex, they have one) so those
+          keep first claim on their own small hit areas. */}
       {interactive && images.length > 1 && (
-        <View
-          style={StyleSheet.absoluteFill}
-          onLayout={onTapZoneLayout}
-          onTouchStart={handleTouchStart}
-          onTouchEnd={handleTouchEnd}
-          onTouchCancel={handleTouchCancel}
-        />
+        <View style={styles.tapZones}>
+          <View
+            style={{ flex: IMAGE_TAP_SPLIT }}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={(e) => handleTouchEnd('prev', e)}
+            onTouchCancel={handleTouchCancel}
+          />
+          <View
+            style={{ flex: 1 - IMAGE_TAP_SPLIT }}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={(e) => handleTouchEnd('next', e)}
+            onTouchCancel={handleTouchCancel}
+          />
+        </View>
       )}
 
       {/* Tinder-style segment indicator — one thin bar per photo, the
@@ -825,6 +830,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     marginTop: 3,
+  },
+  tapZones: {
+    ...StyleSheet.absoluteFillObject,
+    flexDirection: 'row',
   },
   segmentRow: {
     position: 'absolute',
