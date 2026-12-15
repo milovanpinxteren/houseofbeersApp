@@ -76,14 +76,19 @@ class GuestStartTests(GuestTestBase):
         self.assertEqual(len(session.deck_items), cfg.guest_deck_size)
         self.assertIsNone(session.claimed_by)
 
-    def test_card_shape_has_no_cart_url_or_favorite(self):
+    def test_card_shape_has_web_source_cart_url_and_no_favorite(self):
+        """PO decision reversed 2026-12-15: guest cards now carry an
+        additive cart link too, tagged with the web (guest) source rather
+        than the member funnel's — never a favorite (no account yet)."""
         response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
         card = response.json()['cards'][0]
         for key in ('product_id', 'variant_id', 'title', 'vendor', 'style', 'abv',
                     'untappd_rating', 'price', 'image_url', 'image_urls',
                     'product_url', 'cart_url', 'is_favorite'):
             self.assertIn(key, card)
-        self.assertIsNone(card['cart_url'])
+        self.assertTrue(card['cart_url'].startswith('https://houseofbeers.nl/cart/add?id='))
+        self.assertIn(f"id={card['variant_id']}", card['cart_url'])
+        self.assertTrue(card['cart_url'].endswith('attributes[source]=web-bierhoppen'))
         self.assertFalse(card['is_favorite'])
 
     def test_image_less_product_excluded_from_guest_deck(self):
@@ -640,6 +645,51 @@ class GuestPackTests(GuestTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()['error'], 'invalid_exclude')
 
+    def test_pack_built_at_stamped_once(self):
+        self._seed_swipes(self.session, count=10)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()):
+            self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.session.refresh_from_db()
+        first_stamp = self.session.pack_built_at
+        self.assertIsNotNone(first_stamp)
+
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()):
+            self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.pack_built_at, first_stamp)
+
+    def test_track_call_carries_product_ids_and_edit_flag(self):
+        from analytics.models import UsageEvent
+
+        self._seed_swipes(self.session, count=10)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()):
+            self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        event = UsageEvent.objects.get(event_type='bierhoppen_guest_pack')
+        self.assertEqual(sorted(event.metadata['product_ids']), ['1000', '1001'])
+        self.assertFalse(event.metadata['edit'])
+
+    def test_track_call_edit_flag_true_with_locked_or_exclude(self):
+        from analytics.models import UsageEvent
+
+        self._seed_swipes(self.session, count=10)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()):
+            self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+                'exclude': ['2000'],
+            }, format='json')
+        event = UsageEvent.objects.get(event_type='bierhoppen_guest_pack')
+        self.assertTrue(event.metadata['edit'])
+
     def test_recommender_validation_error_maps_to_invalid_request(self):
         self._seed_swipes(self.session)
         with patch.object(RecommendationService, 'get_guest_pack',
@@ -751,9 +801,78 @@ class GuestClaimTests(GuestTestBase):
         self.assertIn(response.status_code, (401, 403))
 
 
+class GuestCartOpenTests(GuestTestBase):
+    """POST /api/recommendations/guest/cart-open/ — the fire-and-forget
+    "opened the pack's cart link" signal."""
+
+    def setUp(self):
+        super().setUp()
+        self.session = self._make_session()
+
+    def test_records_and_stamps_once(self):
+        response = self.client.post('/api/recommendations/guest/cart-open/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'recorded': True})
+
+        self.session.refresh_from_db()
+        first_stamp = self.session.cart_opened_at
+        self.assertIsNotNone(first_stamp)
+
+        # A second open must not move the funnel's "first open" timestamp.
+        self.client.post('/api/recommendations/guest/cart-open/', {
+            'token': self.session.token,
+        }, format='json')
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.cart_opened_at, first_stamp)
+
+    def test_claimed_session_is_allowed(self):
+        """Unlike swipe/more/pack, a claimed guest can still open the cart."""
+        user = User.objects.create_user(
+            email='claimer-cart@example.com', password='pw12345!',
+            username='claimer-cart@example.com',
+        )
+        self.session.claimed_by = user
+        self.session.claimed_at = timezone.now()
+        self.session.save()
+
+        response = self.client.post('/api/recommendations/guest/cart-open/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'recorded': True})
+
+    def test_unknown_token_rejected(self):
+        response = self.client.post('/api/recommendations/guest/cart-open/', {
+            'token': 'does-not-exist',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'unknown_token')
+
+    def test_guest_disabled_short_circuits(self):
+        cfg = SwipeSettings.load()
+        cfg.guest_enabled = False
+        cfg.save()
+        response = self.client.post('/api/recommendations/guest/cart-open/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.json(), {'enabled': False})
+
+    def test_analytics_event_fired_with_no_user(self):
+        from analytics.models import UsageEvent
+
+        self.client.post('/api/recommendations/guest/cart-open/', {
+            'token': self.session.token,
+        }, format='json')
+        event = UsageEvent.objects.get(event_type='bierhoppen_guest_cart')
+        self.assertIsNone(event.user)
+
+
 class GuestThrottleConfigTests(TestCase):
 
     def test_scopes_are_configured(self):
         rates = settings.REST_FRAMEWORK.get('DEFAULT_THROTTLE_RATES', {})
-        for scope in ('guest_start', 'guest_swipe', 'guest_more', 'guest_pack', 'guest_claim'):
+        for scope in ('guest_start', 'guest_swipe', 'guest_more', 'guest_pack',
+                      'guest_claim', 'guest_cart'):
             self.assertIn(scope, rates)

@@ -48,6 +48,7 @@ class UsageEvent(models.Model):
         ('bierhoppen_guest_start', 'Bierhoppen Guest Start'),
         ('bierhoppen_guest_more', 'Bierhoppen Guest More'),
         ('bierhoppen_guest_pack', 'Bierhoppen Guest Pack'),
+        ('bierhoppen_guest_cart', 'Bierhoppen Guest Cart Open'),
         ('bierhoppen_guest_claim', 'Bierhoppen Guest Claim'),
     ]
 
@@ -72,3 +73,37 @@ class UsageEvent(models.Model):
     def __str__(self):
         user_str = self.user.email if self.user else 'anonymous'
         return f"{self.get_event_type_display()} by {user_str} at {self.timestamp:%Y-%m-%d %H:%M}"
+
+
+class AttributedOrder(models.Model):
+    """
+    One paid Shopify order whose `note_attributes` carried an
+    `attributes[source]` value we recognize as app/web-driven — the
+    "do they actually buy?" number for funnels (Bierhoppen, app-shop,
+    sixpack, ...) that only ever see pre-purchase signals (swipes, spins,
+    checkouts tagged in OUR database) and never know whether Shopify
+    actually collected payment.
+
+    Populated by `analytics.tasks.scan_attributed_orders()` (nightly), not
+    by any request path — this table is a read-only Shopify mirror, same
+    idiom as `loyalty.ProcessedOrder`. `source` is stored verbatim (e.g.
+    'web-bierhoppen', 'app-bierhoppen', 'app-shop', 'app-sixpack') so new
+    sources need no code change here, only a dashboard tile to read them.
+    """
+
+    source = models.CharField(max_length=64, db_index=True)
+    shopify_order_id = models.CharField(max_length=64, unique=True)
+    order_name = models.CharField(max_length=32, blank=True)
+    total = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    order_created_at = models.DateTimeField(db_index=True)
+    customer_email = models.CharField(max_length=254, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-order_created_at']
+        indexes = [
+            models.Index(fields=['source', 'order_created_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.order_name or self.shopify_order_id} ({self.source})"

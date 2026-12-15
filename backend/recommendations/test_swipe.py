@@ -928,6 +928,15 @@ class SwipeEventTests(SwipeTestBase):
             'dislike',
         )
 
+    def test_event_carries_price_and_untappd_rating_snapshot(self):
+        """Future ML needs price-at-swipe-time; it cannot be backfilled."""
+        deck_ids = get_or_create_deck(self.user).product_ids
+        record_swipe(self.user, deck_ids[0], 'like')
+
+        event = SwipeEvent.objects.get(user=self.user, product_id=deck_ids[0])
+        self.assertEqual(event.price, Decimal('4.50'))
+        self.assertEqual(event.untappd_rating, Decimal('4.0'))
+
     def test_unlike_appends_an_unlike_event(self):
         deck_ids = get_or_create_deck(self.user).product_ids
         record_swipe(self.user, deck_ids[0], 'like')

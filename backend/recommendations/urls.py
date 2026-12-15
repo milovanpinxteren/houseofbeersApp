@@ -37,5 +37,6 @@ urlpatterns = [
     path('guest/swipe/', views_guest.GuestSwipeView.as_view(), name='guest-swipe'),
     path('guest/more/', views_guest.GuestMoreView.as_view(), name='guest-more'),
     path('guest/pack/', views_guest.GuestPackView.as_view(), name='guest-pack'),
+    path('guest/cart-open/', views_guest.GuestCartOpenView.as_view(), name='guest-cart-open'),
     path('guest/claim/', views_guest.GuestClaimView.as_view(), name='guest-claim'),
 ]

@@ -504,6 +504,94 @@
         {% endfor %}
     </div>
 
+    <!-- Bierhoppen -->
+    <div class="section">
+        <h2>Bierhoppen ({{ start_date|date:'j M' }} &ndash; {{ end_date|date:'j M Y' }})</h2>
+
+        <h3 style="font-size: 14px; color: #666; margin: 0 0 12px 0;">Leden</h3>
+        <div class="stats-grid" style="margin-bottom: 24px;">
+            <div class="stat-card">
+                <div class="number">{{ bierhoppen_decks_dealt }}</div>
+                <div class="label">Decks uitgedeeld</div>
+            </div>
+            <div class="stat-card highlight">
+                <div class="number">{{ bierhoppen_decks_completed }}</div>
+                <div class="label">Decks afgerond ({{ bierhoppen_completion_pct }}%)</div>
+            </div>
+            <div class="stat-card highlight">
+                <div class="number">{{ bierhoppen_likes }}</div>
+                <div class="label">Likes ({{ bierhoppen_swipes_total }} swipes totaal)</div>
+            </div>
+            <div class="stat-card">
+                <div class="number">{{ bierhoppen_dislikes }}</div>
+                <div class="label">Dislikes</div>
+            </div>
+            <div class="stat-card">
+                <div class="number">{{ bierhoppen_skips }}</div>
+                <div class="label">Skips</div>
+            </div>
+        </div>
+
+        <h3 style="font-size: 14px; color: #666; margin: 0 0 12px 0;">Gastfunnel (bezoekers zonder account)</h3>
+        <div class="funnel-row">
+            <div class="funnel-name">Bierhoppen</div>
+            {% for step in bierhoppen_guest_funnel %}
+            {% if not forloop.first %}<div class="funnel-arrow">&rarr;</div>{% endif %}
+            <div class="funnel-step">
+                <div class="step-number">{{ step.count }}</div>
+                <div class="step-label">{{ step.label }}{% if step.pct is not None %} &middot; {{ step.pct }}%{% endif %}</div>
+            </div>
+            {% endfor %}
+        </div>
+
+        {% if bierhoppen_campaign_rows %}
+        <h3 style="font-size: 14px; color: #666; margin: 20px 0 12px 0;">Per campagnecode (top 10 op starts)</h3>
+        <table class="recent-table">
+            <thead>
+                <tr>
+                    <th>Campagnecode</th>
+                    <th style="text-align: right;">Starts</th>
+                    <th style="text-align: right;">Pakketten</th>
+                    <th style="text-align: right;">Winkelwagens</th>
+                    <th style="text-align: right;">Claims</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in bierhoppen_campaign_rows %}
+                <tr>
+                    <td><span class="event-badge">{{ row.campaign_code }}</span></td>
+                    <td style="text-align: right;">{{ row.starts }}</td>
+                    <td style="text-align: right;">{{ row.packs }}</td>
+                    <td style="text-align: right;">{{ row.carts }}</td>
+                    <td style="text-align: right;">{{ row.claims }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        <h3 style="font-size: 14px; color: #666; margin: 20px 0 12px 0;">Omzet-attributie</h3>
+        <div class="stats-grid" style="margin-bottom: 0;">
+            <div class="stat-card highlight">
+                <div class="number">&euro;{{ bierhoppen_combined_revenue.total }}</div>
+                <div class="label">Bierhoppen omzet totaal ({{ bierhoppen_combined_revenue.count }} orders)</div>
+            </div>
+            <div class="stat-card">
+                <div class="number">&euro;{{ bierhoppen_web_revenue.total }}</div>
+                <div class="label">Gastfunnel (web) omzet ({{ bierhoppen_web_revenue.count }} orders)</div>
+            </div>
+            <div class="stat-card">
+                <div class="number">&euro;{{ bierhoppen_app_revenue.total }}</div>
+                <div class="label">Ledenfunnel (app) omzet ({{ bierhoppen_app_revenue.count }} orders)</div>
+            </div>
+        </div>
+        {% if attribution_never_ran %}
+        <p class="funnel-note" style="margin: 12px 0 0 0;">
+            Order-attributie draait 's nachts &mdash; de taak is nog nooit gedraaid, dus deze cijfers zijn leeg totdat dat voor het eerst gebeurt.
+        </p>
+        {% endif %}
+    </div>
+
     <!-- Signup sources -->
     <div class="section">
         <h2>Signup Sources ({{ start_date|date:'j M' }} &ndash; {{ end_date|date:'j M Y' }})</h2>

@@ -170,6 +170,7 @@ REST_FRAMEWORK = {
         'guest_more': '30/hour',
         'guest_pack': '10/hour',
         'guest_claim': '10/hour',
+        'guest_cart': '30/hour',
     },
 }
 
@@ -374,6 +375,15 @@ CELERY_BEAT_SCHEDULE = {
     'recompute-swipe-taste-profiles': {
         'task': 'recommendations.tasks_swipe.recompute_taste_profiles',
         'schedule': crontab(hour=4, minute=45),
+    },
+    # Order-revenue attribution: re-scans the last 3 days of paid Shopify
+    # orders and upserts an AttributedOrder for every one carrying a
+    # recognized app/web `source` cart attribute — the "do they actually
+    # buy?" number behind the Bierhoppen/app-shop/sixpack funnels. 5:00 is
+    # free (3:00/3:30/3:45/4:00/4:15/4:30/4:45 are taken).
+    'scan-attributed-orders': {
+        'task': 'analytics.tasks.scan_attributed_orders',
+        'schedule': crontab(hour=5, minute=0),
     },
 }
 

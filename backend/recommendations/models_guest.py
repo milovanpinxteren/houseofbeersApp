@@ -46,6 +46,13 @@ class GuestSession(models.Model):
     )
     claimed_at = models.DateTimeField(null=True, blank=True)
 
+    # Funnel timestamps — stamped once (never overwritten) by the views that
+    # observe each step, for the Bierhoppen guest funnel on the analytics
+    # dashboard: started (created_at) -> pack_built_at -> cart_opened_at ->
+    # claimed_at.
+    pack_built_at = models.DateTimeField(null=True, blank=True)
+    cart_opened_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = 'recommendations_guest_session'
         verbose_name = 'Bierhoppen gastsessie'

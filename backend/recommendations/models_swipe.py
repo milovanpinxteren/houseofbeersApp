@@ -237,6 +237,12 @@ class SwipeEvent(models.Model):
     style = models.CharField(max_length=100, blank=True)
     vendor = models.CharField(max_length=255, blank=True)
     abv = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True)
+    # Price-at-swipe-time and the Untappd rating shown on the card — future
+    # ML needs these and they cannot be backfilled once the catalogue moves
+    # on, so they're captured here even though BeerSwipe already snapshots
+    # the LATEST price (this is the price at the moment of THIS action).
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    untappd_rating = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_DECK)
     created_at = models.DateTimeField(auto_now_add=True)
 

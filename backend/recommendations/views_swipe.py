@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 CART_SOURCE = 'app-bierhoppen'
 
 
-def _cart_url(variant_id) -> str:
+def _cart_url(variant_id, source=CART_SOURCE) -> str:
     """
     Per-beer "Bestellen" link: ADDITIVE cart add (`/cart/add?id=...`), which
     appends to whatever is already in the member's webshop cart and lands on
@@ -46,13 +46,17 @@ def _cart_url(variant_id) -> str:
     single-beer tap mid-deck (PO decision 2026-12-14). The bulk liked-cart
     endpoint below still uses the permalink form: "vul je winkelwagen" is a
     whole-cart intent, same as the favorites/sixpack flows.
+
+    `source` defaults to the member funnel's tag; the guest funnel
+    (`views_guest._guest_card`) passes its own `GUEST_CART_SOURCE` so the
+    resulting order is attributed to the public web funnel instead.
     """
     variant_id = str(variant_id or '')
     if not variant_id:
         return None
     return (
         f"{SHOP_BASE_URL}/cart/add?id={variant_id}&quantity=1"
-        f"&attributes[source]={CART_SOURCE}"
+        f"&attributes[source]={source}"
     )
 
 

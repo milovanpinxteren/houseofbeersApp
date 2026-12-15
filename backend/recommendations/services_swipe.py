@@ -760,6 +760,8 @@ def _append_event(swipe, verdict, deck_date, source):
             style=swipe.style or '',
             vendor=swipe.vendor or '',
             abv=swipe.abv,
+            price=swipe.price,
+            untappd_rating=swipe.untappd_rating,
             source=source,
         )
     except Exception as exc:  # pragma: no cover - log only, never break a swipe

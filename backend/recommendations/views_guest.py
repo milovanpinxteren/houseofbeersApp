@@ -35,7 +35,7 @@ from .services_guest import (
 from .services_swipe import VALID_VERDICTS, CatalogUnavailable, recompute_taste_profile
 # Same storefront base as the member swipe feature / favorites / app-shop.
 from .views import SHOP_BASE_URL
-from .views_swipe import _card
+from .views_swipe import _card, _cart_url
 
 logger = logging.getLogger(__name__)
 
@@ -104,10 +104,13 @@ def _parse_exclude(raw):
 
 
 def _guest_card(product) -> dict:
-    """The swipe card for a guest: same shape as the member card, but guests
-    order via the pack (not per-card), so no cart link and never a favorite."""
+    """The swipe card for a guest: same shape as the member card, but tagged
+    with the guest source (`GUEST_CART_SOURCE`) rather than the member
+    funnel's, so a resulting order is attributed to the public web funnel —
+    never a favorite (there is no account yet). PO decision 2026-12-15
+    (reversed from the original design, which nulled cart_url here)."""
     card = _card(product, favorite_variants=set())
-    card['cart_url'] = None
+    card['cart_url'] = _cart_url(card['variant_id'], source=GUEST_CART_SOURCE)
     card['is_favorite'] = False
     return card
 
@@ -130,6 +133,10 @@ class GuestMoreThrottle(ScopedRateThrottle):
 
 class GuestClaimThrottle(ScopedRateThrottle):
     scope = 'guest_claim'
+
+
+class GuestCartOpenThrottle(ScopedRateThrottle):
+    scope = 'guest_cart'
 
 
 class GuestStartView(APIView):
@@ -396,8 +403,18 @@ class GuestPackView(APIView):
             cart_path = ','.join(f"{variant_id}:1" for variant_id in variant_ids)
             cart_url = f"{SHOP_BASE_URL}/cart/{cart_path}?attributes[source]={GUEST_CART_SOURCE}"
 
+        # Stamped once — a pack re-request (editing locked/excluded slots)
+        # must not move the funnel's "first pack built" timestamp.
+        if session.pack_built_at is None:
+            session.pack_built_at = timezone.now()
+            session.save(update_fields=['pack_built_at'])
+
         track('bierhoppen_guest_pack', user=None, count=count, budget=budget,
-              within_budget=result.get('within_budget'))
+              within_budget=result.get('within_budget'),
+              product_ids=[beer['product_id'] for beer in beers],
+              # An edit/swap (locked or excluded slots carried on the
+              # request) is a different signal than an initial pack build.
+              edit=bool(locked or exclude))
 
         pack_value = result.get('pack_value')
 
@@ -412,6 +429,47 @@ class GuestPackView(APIView):
             'budget': budget,
             'cart_url': cart_url,
         })
+
+
+class GuestCartOpenView(APIView):
+    """
+    Best-effort signal that a guest tapped their pack's cart link — the
+    mobile app calls this fire-and-forget right before opening `cart_url`,
+    so it must never block or error loudly on a stale/unknown token.
+
+    FROZEN for mobile (already calls this best-effort): `{token}` -> 200
+    `{recorded: true}`. Claimed sessions are ALLOWED (a claimed guest can
+    still open the cart) — unlike swipe/more/pack, there is no
+    `session_claimed` rejection here.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_classes = [GuestCartOpenThrottle]
+
+    def post(self, request):
+        cfg = SwipeSettings.load()
+        if not cfg.guest_enabled:
+            return Response({'enabled': False})
+
+        token = str(request.data.get('token') or '').strip()
+        if not token:
+            return Response(
+                {'error': 'token is required'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        session = GuestSession.objects.filter(token=token).first()
+        if session is None:
+            return Response(
+                {'error': 'unknown_token'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if session.cart_opened_at is None:
+            session.cart_opened_at = timezone.now()
+            session.save(update_fields=['cart_opened_at'])
+
+        track('bierhoppen_guest_cart', user=None)
+
+        return Response({'recorded': True})
 
 
 class GuestClaimView(APIView):

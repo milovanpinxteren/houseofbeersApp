@@ -10,7 +10,7 @@ from django.db.models import Count
 from django.db.models.functions import TruncDate
 from datetime import date, datetime, time, timedelta
 
-from .models import UsageEvent
+from .models import AttributedOrder, UsageEvent
 from .tasks import build_revenue_report, revenue_cache_key, REVENUE_RUNNING_TTL
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,25 @@ class UsageEventAdmin(admin.ModelAdmin):
         preview = str(obj.metadata)
         return preview[:80] + '...' if len(preview) > 80 else preview
     metadata_preview.short_description = 'Details'
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(AttributedOrder)
+class AttributedOrderAdmin(admin.ModelAdmin):
+    list_display = ['order_created_at', 'order_name', 'source', 'total', 'customer_email']
+    list_filter = ['source', 'order_created_at']
+    search_fields = ['order_name', 'shopify_order_id', 'customer_email']
+    readonly_fields = [
+        'source', 'shopify_order_id', 'order_name', 'total',
+        'order_created_at', 'customer_email', 'created_at',
+    ]
+    ordering = ['-order_created_at']
+    date_hierarchy = 'order_created_at'
 
     def has_add_permission(self, request):
         return False
@@ -301,6 +320,105 @@ class AnalyticsDashboardAdmin(admin.ModelAdmin):
             },
         ]
 
+        # --- Bierhoppen (window) ---
+        #
+        # Member side: decks dealt/completed from SwipeDeck (keyed on the
+        # deck DAY, so the inclusive start_date/end_date bound it directly —
+        # not window_start/window_end, which are end-exclusive datetimes)
+        # and raw verdict counts from SwipeEvent (append-only, so no
+        # latest-verdict-wins distortion the way BeerSwipe would have).
+        #
+        # Guest side: the funnel reads the TABLES (GuestSession timestamps),
+        # not anonymous UsageEvents — guest events carry user=None and can't
+        # be joined back to a cohort, but every guest funnel step is already
+        # a stamped column on GuestSession. The cohort is "sessions STARTED
+        # in the window"; percentages are against that cohort.
+        from decimal import Decimal
+
+        from django.db.models import Q, Sum
+
+        from analytics.models import AttributedOrder
+        from recommendations.models import GuestSession, SwipeDeck, SwipeEvent
+
+        def _pct(count, total):
+            return round(count / total * 100) if total else 0
+
+        decks_window = SwipeDeck.objects.filter(date__gte=start_date, date__lte=end_date)
+        bierhoppen_decks_dealt = decks_window.count()
+        bierhoppen_decks_completed = decks_window.filter(completed_at__isnull=False).count()
+        bierhoppen_completion_pct = _pct(bierhoppen_decks_completed, bierhoppen_decks_dealt)
+
+        swipe_verdict_counts = {
+            row['verdict']: row['count']
+            for row in SwipeEvent.objects.filter(
+                created_at__gte=window_start, created_at__lt=window_end
+            ).values('verdict').annotate(count=Count('id'))
+        }
+        bierhoppen_likes = swipe_verdict_counts.get('like', 0)
+        bierhoppen_dislikes = swipe_verdict_counts.get('dislike', 0)
+        bierhoppen_skips = swipe_verdict_counts.get('skip', 0)
+        bierhoppen_swipes_total = bierhoppen_likes + bierhoppen_dislikes + bierhoppen_skips
+
+        guest_sessions_window = GuestSession.objects.filter(
+            created_at__gte=window_start, created_at__lt=window_end
+        )
+        guest_started = guest_sessions_window.count()
+        guest_reached_5 = guest_sessions_window.annotate(
+            swipe_count=Count('swipes')
+        ).filter(swipe_count__gte=5).count()
+        guest_pack_built = guest_sessions_window.filter(pack_built_at__isnull=False).count()
+        guest_cart_opened = guest_sessions_window.filter(cart_opened_at__isnull=False).count()
+        guest_claimed = guest_sessions_window.filter(claimed_at__isnull=False).count()
+
+        bierhoppen_guest_funnel = [
+            {'label': 'Gestart', 'count': guest_started, 'pct': None},
+            {'label': '5+ swipes', 'count': guest_reached_5,
+             'pct': _pct(guest_reached_5, guest_started)},
+            {'label': 'Pakket samengesteld', 'count': guest_pack_built,
+             'pct': _pct(guest_pack_built, guest_started)},
+            {'label': 'Winkelwagen geopend', 'count': guest_cart_opened,
+             'pct': _pct(guest_cart_opened, guest_started)},
+            {'label': 'Geclaimd (account aangemaakt)', 'count': guest_claimed,
+             'pct': _pct(guest_claimed, guest_started)},
+        ]
+
+        bierhoppen_campaign_rows = list(
+            guest_sessions_window.exclude(campaign_code='')
+            .values('campaign_code')
+            .annotate(
+                starts=Count('id'),
+                packs=Count('id', filter=Q(pack_built_at__isnull=False)),
+                carts=Count('id', filter=Q(cart_opened_at__isnull=False)),
+                claims=Count('id', filter=Q(claimed_at__isnull=False)),
+            )
+            .order_by('-starts')[:10]
+        )
+
+        attributed_window = AttributedOrder.objects.filter(
+            order_created_at__gte=window_start, order_created_at__lt=window_end
+        )
+
+        def _attributed_stats(source):
+            agg = attributed_window.filter(source=source).aggregate(
+                count=Count('id'), total=Sum('total')
+            )
+            return {'count': agg['count'] or 0, 'total': agg['total'] or Decimal('0')}
+
+        bierhoppen_web_revenue = _attributed_stats('web-bierhoppen')
+        bierhoppen_app_revenue = _attributed_stats('app-bierhoppen')
+        bierhoppen_combined_agg = attributed_window.filter(
+            source__in=('web-bierhoppen', 'app-bierhoppen')
+        ).aggregate(count=Count('id'), total=Sum('total'))
+        bierhoppen_combined_revenue = {
+            'count': bierhoppen_combined_agg['count'] or 0,
+            'total': bierhoppen_combined_agg['total'] or Decimal('0'),
+        }
+        # Order attribution runs nightly (analytics.tasks.scan_attributed_orders,
+        # beat entry 'scan-attributed-orders') — an empty table means it has
+        # never run yet, not that there is no revenue. Say so rather than show
+        # a silent zero (same convention as the Random Beer funnel note above).
+        attribution_never_ran = not AttributedOrder.objects.exists()
+
         # --- Signup sources (window): where new members came from ---
         #
         # Attribution is already recorded on the user row (users.models:
@@ -517,6 +635,19 @@ class AnalyticsDashboardAdmin(admin.ModelAdmin):
             'revenue_built_at': revenue_built_at,
             'sixpack_minted': sixpack_minted,
             'funnels': funnels,
+            'bierhoppen_decks_dealt': bierhoppen_decks_dealt,
+            'bierhoppen_decks_completed': bierhoppen_decks_completed,
+            'bierhoppen_completion_pct': bierhoppen_completion_pct,
+            'bierhoppen_likes': bierhoppen_likes,
+            'bierhoppen_dislikes': bierhoppen_dislikes,
+            'bierhoppen_skips': bierhoppen_skips,
+            'bierhoppen_swipes_total': bierhoppen_swipes_total,
+            'bierhoppen_guest_funnel': bierhoppen_guest_funnel,
+            'bierhoppen_campaign_rows': bierhoppen_campaign_rows,
+            'bierhoppen_web_revenue': bierhoppen_web_revenue,
+            'bierhoppen_app_revenue': bierhoppen_app_revenue,
+            'bierhoppen_combined_revenue': bierhoppen_combined_revenue,
+            'attribution_never_ran': attribution_never_ran,
             'signup_sources': signup_sources,
             'signup_sources_total': signup_sources_total,
             'signup_sources_note': signup_sources_note,
