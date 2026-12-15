@@ -248,11 +248,22 @@ export function BierhoppenCard({
   card,
   actions,
   onInfo,
+  overlayHint,
 }: {
   card: SwipeCard;
   actions?: CardActionProps;
   /** Opens the description overlay. Omit (peek card) to hide the ⓘ. */
   onInfo?: () => void;
+  /**
+   * Optional translucent pill over the lower photo area, above the
+   * title/text block — the guest funnel's "swipe at least 5" hint used to
+   * live in a header line; it now lives here instead so the header can
+   * stay slim. The stack only ever passes this to the TOP card (the peek
+   * card behind never receives it), and it is omitted entirely once the
+   * hint no longer applies — there is no replacement text, the pill just
+   * disappears.
+   */
+  overlayHint?: string;
 }) {
   const rating = card.untappd_rating;
   const images = cardImages(card);
@@ -387,6 +398,17 @@ export function BierhoppenCard({
         </Pressable>
       )}
 
+      {/* Swipe-count hint pill (guest funnel only) — lower photo area,
+          clear of the title/text block beneath it. Never intercepts
+          touches; disappears outright once `overlayHint` is omitted. */}
+      {!!overlayHint && (
+        <View style={styles.overlayHintWrap} pointerEvents="none">
+          <View style={styles.overlayHintPill}>
+            <Text style={styles.overlayHintText}>{overlayHint}</Text>
+          </View>
+        </View>
+      )}
+
       {/* Compact content block: title plus ONE combined line — meta text
           flex-shrinks with an ellipsis while price and rating stay pinned
           on the right, so they never truncate at 390px. */}
@@ -492,6 +514,12 @@ interface StackProps {
    * window-math for that one frame rather than flashing to height 0.
    */
   availableHeight?: number;
+  /**
+   * Translucent hint pill over the TOP card's lower photo area — see the
+   * prop of the same name on `BierhoppenCard`. Omit for no pill (the
+   * member deck screen never sets this, so it is pixel-identical).
+   */
+  overlayHint?: string;
 }
 
 /**
@@ -513,6 +541,12 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
     }
     // See WEB_STACK_* above — only web gets an explicit, measured height;
     // native keeps relying on flex:1 + minHeight alone.
+    // The aspect cap exists ONLY to keep a wide desktop window from
+    // stretching the card absurdly tall. On a PORTRAIT viewport (phone web)
+    // it must NOT bind: width*1.55 lands well short of a tall screen,
+    // leaving the bottom half empty — there the card runs down to its
+    // small bottom margin instead (PO feedback 2026-12-15).
+    const isPortraitViewport = height > width;
     const stackSizeStyle =
       Platform.OS === 'web'
         ? {
@@ -521,11 +555,13 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
               props.availableHeight != null
                 ? Math.max(
                     WEB_STACK_MIN_HEIGHT,
-                    Math.min(
-                      props.availableHeight,
-                      (measuredWidth ?? Math.min(width, WEB_STACK_MAX_CONTENT_WIDTH)) *
-                        WEB_STACK_ASPECT_CAP
-                    )
+                    isPortraitViewport
+                      ? props.availableHeight
+                      : Math.min(
+                          props.availableHeight,
+                          (measuredWidth ?? Math.min(width, WEB_STACK_MAX_CONTENT_WIDTH)) *
+                            WEB_STACK_ASPECT_CAP
+                        )
                   )
                 : clamp(
                     height - WEB_STACK_FALLBACK_CHROME_RESERVE,
@@ -540,11 +576,12 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
 
     // Post-commit verdict flash (item 4): a second, lingering colour wash
     // that starts once a swipe actually commits (drag release OR a button
-    // tap) and fades out over ~700ms, independent of the exit animation —
+    // tap) and fades out over ~450ms, independent of the exit animation —
     // it lives on the STACK container, not the exiting card, so it stays in
     // place while the card flies off and the next one slides up. One shared
     // Animated.Value, reset on every commit so a rapid second swipe simply
-    // restarts the flash instead of queuing.
+    // restarts the flash instead of queuing. Deliberately subtle (PO:
+    // "too flashy, less screaming") — peak opacity 0.10, quick 60ms fade in.
     const flash = useRef(new Animated.Value(0)).current;
     const [flashColor, setFlashColor] = useState<string>(colors.success);
     // react-native-web has no native driver; native platforms can run this
@@ -563,14 +600,14 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
       flash.setValue(0);
       Animated.sequence([
         Animated.timing(flash, {
-          toValue: 0.22,
-          duration: 80,
+          toValue: 0.1,
+          duration: 60,
           easing: Easing.out(Easing.quad),
           useNativeDriver: FLASH_NATIVE_DRIVER,
         }),
         Animated.timing(flash, {
           toValue: 0,
-          duration: 700,
+          duration: 450,
           easing: Easing.out(Easing.quad),
           useNativeDriver: FLASH_NATIVE_DRIVER,
         }),
@@ -801,6 +838,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
           <BierhoppenCard
             card={top}
             onInfo={() => setInfoOpen(true)}
+            overlayHint={props.overlayHint}
             actions={
               props.hideActions
                 ? undefined
@@ -988,6 +1026,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     marginTop: 3,
+  },
+  // Lower photo area, comfortably above the content block (which starts
+  // `content.bottom` from the card's bottom edge and can run ~100px tall
+  // with a two-line title) — "above the title/text block", not touching it.
+  overlayHintWrap: {
+    position: 'absolute',
+    left: spacing.lg,
+    right: spacing.lg,
+    bottom: 185,
+    alignItems: 'center',
+  },
+  overlayHintPill: {
+    backgroundColor: 'rgba(12, 10, 8, 0.55)',
+    borderRadius: borderRadius.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+  },
+  overlayHintText: {
+    fontFamily: fonts.heading,
+    fontSize: 12,
+    letterSpacing: 0.3,
+    color: 'rgba(245, 239, 228, 0.92)',
+    textAlign: 'center',
   },
   tapZones: {
     ...StyleSheet.absoluteFillObject,

@@ -1003,9 +1003,15 @@ export default {
     unavailableBody: 'Bierhoppen is not available right now. Please check back later.',
     startFailed: "That didn't work. Please try again.",
     progress: '{{count}} of {{total}} left',
+    // Compact version for the slim swipe header (logo + progress + pack
+    // button on one row) — the full "x of x left" is too wide for that.
+    progressCompact: '{{count}} / {{total}}',
 
     // Always-visible "stop swiping" button + checkpoint/deck-end choices.
     exitButton: 'Build my pack ({{count}})',
+    // Compact pill button in the slim swipe header; Button already renders
+    // the label uppercase.
+    exitButtonShort: 'Pack ({{count}})',
     exitHintDisabled: 'Swipe at least 5 to build a pack',
     exitHintEnabled: 'The more you swipe, the better your pack.',
     goToFormButton: 'Build my pack',

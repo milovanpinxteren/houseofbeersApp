@@ -525,22 +525,28 @@ export default function GuestBierhoppenFlow() {
     const canExit = swipedCount >= MIN_SWIPES_FOR_PACK;
     return (
       <Screen scroll={false} maxContentWidth={520}>
-        <GuestLogo />
-        <View style={styles.topRow}>
-          <Text style={styles.progress}>
-            {t('guest.progress', { count: remaining.length, total: cards.length })}
+        {/* One slim header row replaces the old logo + progress line + exit
+            button + two hint lines (PO: "logo, Nog x van x, Maak mijn
+            pakket and swipe string take up quite a lot of the screen") —
+            everything else that used to live here moved either into this
+            row (compact) or onto the card itself as `overlayHint` below. */}
+        <View style={styles.swipeHeaderRow}>
+          <Image
+            source={require('../../../assets/logo.png')}
+            style={styles.swipeHeaderLogo}
+            resizeMode="contain"
+          />
+          <Text style={styles.swipeHeaderProgress}>
+            {t('guest.progressCompact', { count: remaining.length, total: cards.length })}
           </Text>
           <Button
-            label={t('guest.exitButton', { count: swipedCount })}
+            label={t('guest.exitButtonShort', { count: swipedCount })}
             variant="secondary"
             size="sm"
             onPress={handleExitToForm}
             disabled={!canExit}
-            style={styles.exitButton}
+            style={styles.swipeHeaderPackButton}
           />
-          <Text style={styles.exitHint}>
-            {canExit ? t('guest.exitHintEnabled') : t('guest.exitHintDisabled')}
-          </Text>
         </View>
 
         <View style={styles.stackWrap} onLayout={handleStackWrapLayout}>
@@ -558,6 +564,10 @@ export default function GuestBierhoppenFlow() {
             }}
             hideFavorite
             availableHeight={availableHeight}
+            // "Swipe at least 5" now lives on the card itself (lower photo
+            // area) instead of a header hint line — gone the moment the
+            // pack button becomes enabled, no replacement text.
+            overlayHint={canExit ? undefined : t('guest.exitHintDisabled')}
           />
         </View>
       </Screen>
@@ -1284,27 +1294,38 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: spacing.sm,
   },
-  topRow: {
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.sm,
+  // Slim swiping-stage header: logo + compact progress + compact pack
+  // button, one row, ~44px including its own vertical padding — replaces
+  // the old logo block + progress line + exit button + two hint lines so
+  // the card stack below gets nearly all the freed height.
+  swipeHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.xs,
+  },
+  swipeHeaderLogo: {
+    width: 84,
+    height: 28,
+  },
+  swipeHeaderProgress: {
+    ...type.label,
+    flex: 1,
+    textAlign: 'center',
+  },
+  swipeHeaderPackButton: {
+    flexShrink: 0,
   },
   // Measures the real space left for the stack (see handleStackWrapLayout
-  // above) — flex: 1 so it claims exactly the leftover column height.
+  // above) — flex: 1 so it claims exactly the leftover column height. A
+  // small bottom margin only (PO: "just needs a margin/padding from the
+  // bottom") — the slimmer header above is what actually frees up the
+  // height the card now uses.
   stackWrap: {
     flex: 1,
-  },
-  progress: {
-    ...type.label,
-    textAlign: 'center',
-  },
-  exitButton: {
-    alignSelf: 'center',
-    marginTop: spacing.sm,
-  },
-  exitHint: {
-    ...type.caption,
-    textAlign: 'center',
-    marginTop: spacing.xs,
+    marginBottom: spacing.sm,
   },
   interstitialWrap: {
     flex: 1,

@@ -1010,9 +1010,15 @@ export default {
     unavailableBody: 'Bierhoppen is even niet beschikbaar. Probeer het later nog eens.',
     startFailed: 'Starten lukte niet. Probeer het nog eens.',
     progress: 'Nog {{count}} van {{total}}',
+    // Compacte versie voor de slanke swipe-header (logo + voortgang +
+    // pakketknop op één rij) — de volle "Nog x van x" is te breed daarvoor.
+    progressCompact: '{{count}} / {{total}}',
 
     // Altijd-zichtbare "stop met swipen"-knop + checkpoint/einde-stapel keuzes.
     exitButton: 'Maak mijn pakket ({{count}})',
+    // Korte pil-knop in de slanke swipe-header; Button rendert het label al
+    // in hoofdletters.
+    exitButtonShort: 'Pakket ({{count}})',
     exitHintDisabled: 'Swipe er minstens 5 om een pakket te maken',
     exitHintEnabled: 'Hoe meer je swipet, hoe beter je pakket.',
     goToFormButton: 'Maak mijn pakket',
