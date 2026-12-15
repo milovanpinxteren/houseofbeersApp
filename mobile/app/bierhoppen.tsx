@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Redirect } from 'expo-router';
 import { View, Image, ActivityIndicator, StyleSheet } from 'react-native';
 import { useAuth } from '../src/context/AuthContext';
@@ -13,9 +14,26 @@ import GuestBierhoppenFlow from '../src/components/guest/GuestBierhoppenFlow';
 export default function BierhoppenRoute() {
   const { isLoading, isAuthenticated } = useAuth();
 
-  // Same branded boot screen as app/index.tsx while the auth check runs —
-  // a plain spinner here would look like a different app for a beat.
-  if (isLoading) {
+  // Capture the routing decision exactly ONCE, the moment the auth check
+  // completes — not on every render. The guest flow's inline mini-signup
+  // (GuestBierhoppenFlow) flips `isAuthenticated` to true WHILE the visitor
+  // is still looking at their pack result; re-evaluating `isAuthenticated`
+  // on every render would redirect them away before the success state (and
+  // its own "Open de app" button) ever shows. A visitor who ARRIVES already
+  // authenticated still gets redirected — only a guest who authenticates
+  // mid-flow is exempt, and only until they tap "Open de app" themselves.
+  const [initialAuthed, setInitialAuthed] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!isLoading && initialAuthed === null) {
+      setInitialAuthed(isAuthenticated);
+    }
+  }, [isLoading, isAuthenticated, initialAuthed]);
+
+  // Same branded boot screen as app/index.tsx while the auth check (and the
+  // one-time decision above) settles — a plain spinner here would look like
+  // a different app for a beat.
+  if (isLoading || initialAuthed === null) {
     return (
       <View style={styles.container}>
         <Image source={require('../assets/logo.png')} style={styles.logo} resizeMode="contain" />
@@ -24,7 +42,7 @@ export default function BierhoppenRoute() {
     );
   }
 
-  if (isAuthenticated) {
+  if (initialAuthed) {
     return <Redirect href={'/(tabs)/(profile)/bierhoppen' as any} />;
   }
 

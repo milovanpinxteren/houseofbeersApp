@@ -20,8 +20,10 @@ import {
 } from '../BierhoppenCard';
 import { SwipeCard, SwipeVerdict } from '../../api/swipe';
 import { ApiError } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 import {
   buildGuestPack,
+  claimGuestSession,
   GuestPackErrorCode,
   GuestPackResult,
   isGuestDeckEnabled,
@@ -58,9 +60,15 @@ const MIN_BUDGET = 5;
 const MAX_BUDGET = 250;
 const BUDGET_CHIPS = [15, 25, 50];
 
+// Mirrors the backend rule (same constant as app/(auth)/register.tsx), so
+// the inline mini-signup's message agrees with the server.
+const PASSWORD_MIN_LENGTH = 8;
+
 export default function GuestBierhoppenFlow() {
   const router = useRouter();
+  const { register } = useAuth();
   const stackRef = useRef<BierhoppenStackHandle>(null);
+  const signupPasswordRef = useRef<TextInput>(null);
 
   // ---- Session state (persisted to localStorage, see guestSession.ts) ----
   const [token, setToken] = useState<string | null>(() => loadGuestSession()?.token ?? null);
@@ -100,6 +108,13 @@ export default function GuestBierhoppenFlow() {
   const [budgetText, setBudgetText] = useState(String(DEFAULT_BUDGET));
   const [packError, setPackError] = useState<string | null>(null);
   const [packResult, setPackResult] = useState<GuestPackResult | null>(null);
+
+  // ---- Inline mini-signup state (result stage) ---------------------------
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [signupSubmitting, setSignupSubmitting] = useState(false);
+  const [signupError, setSignupError] = useState<string | null>(null);
+  const [signupSuccess, setSignupSuccess] = useState(false);
 
   const budgetValue = Number(budgetText);
   const budgetValid =
@@ -170,12 +185,66 @@ export default function GuestBierhoppenFlow() {
     Linking.openURL(packResult.cart_url).catch((err) =>
       console.log('[BierhoppenGuest] Open cart error:', err)
     );
-    // The session has done its job once the visitor acts on the pack.
-    clearGuestSession();
+    // Deliberately do NOT clear the guest session here: someone who orders
+    // their pack and THEN signs up (the inline form below) must still get
+    // their swipes claimed. The session is only cleared by a successful
+    // claim — either the inline signup flow here, or AuthContext's
+    // claimGuestSessionIfAny on a normal login/register elsewhere.
   }
 
-  function goToRegister() {
-    router.push('/(auth)/register' as any);
+  /**
+   * Foot-in-the-door mini-signup: only email + password, right here on the
+   * result screen. Name/birthday/phone are added later in the app.
+   *
+   * Claim sequence:
+   *   1. Register (via AuthContext, so `user` state updates too). Its own
+   *      fire-and-forget claimGuestSessionIfAny may claim concurrently with
+   *      step 3 — harmless, the claim endpoint is idempotent for the same
+   *      user.
+   *   2. Clear the stored session only AFTER register succeeds: a failed
+   *      signup followed by a reload must still resume the session instead
+   *      of silently discarding the finished deck.
+   *   3. Claim the held token ourselves, with one retry; failures are
+   *      swallowed (the member's pack result must not be lost over a
+   *      background best-effort call).
+   */
+  async function handleInlineSignup() {
+    if (signupSubmitting) return;
+    setSignupError(null);
+
+    const email = signupEmail.trim();
+    if (!email || !signupPassword) {
+      setSignupError(t('guest.signupFillRequired'));
+      return;
+    }
+    if (signupPassword.length < PASSWORD_MIN_LENGTH) {
+      setSignupError(t('auth.passwordTooShort', { count: PASSWORD_MIN_LENGTH }));
+      return;
+    }
+
+    setSignupSubmitting(true);
+    const claimToken = token;
+    try {
+      await register(email, signupPassword);
+      clearGuestSession();
+      if (claimToken) {
+        await claimGuestSessionWithRetry(claimToken);
+      }
+      setSignupSuccess(true);
+    } catch (err) {
+      console.log('[BierhoppenGuest] Inline signup error:', err);
+      setSignupError(signupErrorMessage(err));
+    } finally {
+      setSignupSubmitting(false);
+    }
+  }
+
+  function goToLogin() {
+    router.push('/(auth)/login' as any);
+  }
+
+  function goToApp() {
+    router.replace('/(tabs)' as any);
   }
 
   // ---- Unavailable --------------------------------------------------------
@@ -405,14 +474,76 @@ export default function GuestBierhoppenFlow() {
         />
 
         <Card variant="accent" style={styles.nudgeCard}>
-          <Text style={styles.nudgeTitle}>{t('guest.signupNudgeTitle')}</Text>
-          <Text style={styles.nudgeBody}>{t('guest.signupNudgeBody')}</Text>
-          <Button
-            label={t('guest.signupNudgeButton')}
-            variant="secondary"
-            onPress={goToRegister}
-            style={styles.nudgeButton}
-          />
+          {signupSuccess ? (
+            <View style={styles.successWrap}>
+              <View style={styles.successIconWrap}>
+                <Ionicons name="checkmark" size={22} color={colors.success} />
+              </View>
+              <Text style={[styles.nudgeTitle, styles.successText]}>
+                {t('guest.signupSuccessTitle')}
+              </Text>
+              <Text style={[styles.nudgeBody, styles.successText]}>
+                {t('guest.signupSuccessBody')}
+              </Text>
+              <Button
+                label={t('guest.signupOpenApp')}
+                onPress={goToApp}
+                style={styles.nudgeButton}
+              />
+            </View>
+          ) : (
+            <>
+              <Text style={styles.nudgeTitle}>{t('guest.signupNudgeTitle')}</Text>
+              <Text style={styles.nudgeBody}>{t('guest.signupNudgeBody')}</Text>
+
+              {!!signupError && (
+                <Text style={[styles.errorText, styles.signupErrorText]}>{signupError}</Text>
+              )}
+
+              <TextInput
+                style={styles.signupInput}
+                placeholder={t('guest.signupEmailPlaceholder')}
+                placeholderTextColor={colors.textMuted}
+                value={signupEmail}
+                onChangeText={setSignupEmail}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoComplete="email"
+                autoCorrect={false}
+                returnKeyType="next"
+                editable={!signupSubmitting}
+                onSubmitEditing={() => signupPasswordRef.current?.focus()}
+              />
+              <TextInput
+                ref={signupPasswordRef}
+                style={[styles.signupInput, styles.signupInputSpacing]}
+                placeholder={t('guest.signupPasswordPlaceholder')}
+                placeholderTextColor={colors.textMuted}
+                value={signupPassword}
+                onChangeText={setSignupPassword}
+                secureTextEntry
+                autoCapitalize="none"
+                autoComplete="new-password"
+                returnKeyType="done"
+                editable={!signupSubmitting}
+                onSubmitEditing={handleInlineSignup}
+              />
+
+              <Button
+                label={t('guest.signupSubmitButton')}
+                onPress={handleInlineSignup}
+                loading={signupSubmitting}
+                style={styles.nudgeButton}
+              />
+
+              <Pressable onPress={goToLogin} hitSlop={8} style={styles.loginLinkWrap}>
+                <Text style={styles.loginLinkText}>
+                  {t('auth.haveAccount')}{' '}
+                  <Text style={styles.loginLinkHighlight}>{t('auth.signIn')}</Text>
+                </Text>
+              </Pressable>
+            </>
+          )}
         </Card>
       </Screen>
     );
@@ -451,6 +582,36 @@ function packErrorMessage(err: unknown): string {
     }
   }
   return t('guest.packUnavailable');
+}
+
+/**
+ * Claim is idempotent server-side, so one silent retry costs nothing — same
+ * idiom as `postSwipeWithRetry` above. AuthContext's own
+ * claimGuestSessionIfAny may have claimed this token already during
+ * `register()`; the duplicate here simply gets the idempotent 200.
+ */
+async function claimGuestSessionWithRetry(claimToken: string): Promise<void> {
+  try {
+    await claimGuestSession(claimToken);
+  } catch (err) {
+    console.log('[BierhoppenGuest] Claim failed, retrying once:', err);
+    try {
+      await claimGuestSession(claimToken);
+    } catch (err2) {
+      console.log('[BierhoppenGuest] Claim retry also failed, giving up silently:', err2);
+    }
+  }
+}
+
+/**
+ * Same framing as app/(auth)/register.tsx's error handling: "already
+ * exists" gets the friendly emailTaken message, everything else surfaces
+ * the backend's own validation text (e.g. a rejected password) inline.
+ */
+function signupErrorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message : '';
+  if (message.toLowerCase().includes('already exists')) return t('auth.emailTaken');
+  return message || t('guest.signupGenericError');
 }
 
 const styles = StyleSheet.create({
@@ -695,5 +856,51 @@ const styles = StyleSheet.create({
   },
   nudgeButton: {
     marginTop: spacing.md,
+  },
+  signupInput: {
+    marginTop: spacing.md,
+    backgroundColor: colors.surfaceLow,
+    borderRadius: borderRadius.md,
+    padding: spacing.md,
+    fontSize: 15,
+    color: colors.text,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  signupInputSpacing: {
+    marginTop: spacing.sm,
+  },
+  signupErrorText: {
+    textAlign: 'left',
+    marginTop: spacing.sm,
+    marginBottom: 0,
+  },
+  loginLinkWrap: {
+    alignItems: 'center',
+    marginTop: spacing.md,
+  },
+  loginLinkText: {
+    fontFamily: fonts.serif,
+    fontSize: 13,
+    color: colors.textMuted,
+  },
+  loginLinkHighlight: {
+    fontFamily: fonts.heading,
+    color: colors.primary,
+  },
+  successWrap: {
+    alignItems: 'center',
+  },
+  successText: {
+    textAlign: 'center',
+  },
+  successIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: borderRadius.pill,
+    backgroundColor: colors.success + '1a',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.sm,
   },
 });

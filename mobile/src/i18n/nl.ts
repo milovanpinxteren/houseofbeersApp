@@ -1033,9 +1033,19 @@ export default {
     resultWithinBudget: 'Binnen budget',
     resultOverBudget: 'Net boven je budget',
     orderButton: 'Bestel bij House of Beers',
+
+    // Inline foot-in-the-door mini-signup op het resultaatscherm: alleen
+    // e-mail + wachtwoord, de rest vult het lid later aan in de app.
     signupNudgeTitle: 'Bewaar je smaakprofiel',
     signupNudgeBody:
-      'Maak een account en we onthouden wat je lekker vindt — morgen staat er een nieuw stapeltje voor je klaar.',
-    signupNudgeButton: 'Maak een account',
+      'Alleen een e-mailadres en wachtwoord — de rest vul je later in de app aan.',
+    signupEmailPlaceholder: 'E-mailadres',
+    signupPasswordPlaceholder: 'Wachtwoord (min. 8 tekens)',
+    signupSubmitButton: 'Maak account',
+    signupFillRequired: 'Vul een e-mailadres en wachtwoord in.',
+    signupGenericError: 'Account aanmaken lukte niet. Probeer het opnieuw.',
+    signupSuccessTitle: 'Je smaakprofiel is bewaard',
+    signupSuccessBody: 'Morgen staat er een nieuw stapeltje voor je klaar.',
+    signupOpenApp: 'Open de app',
   },
 };

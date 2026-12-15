@@ -1025,9 +1025,19 @@ export default {
     resultWithinBudget: 'Within budget',
     resultOverBudget: 'Just over your budget',
     orderButton: 'Order from House of Beers',
+
+    // Inline foot-in-the-door mini-signup on the result screen: just email
+    // + password, the member fills in the rest later inside the app.
     signupNudgeTitle: 'Save your taste profile',
     signupNudgeBody:
-      "Make an account and we'll remember what you like — a fresh stack is waiting for you tomorrow.",
-    signupNudgeButton: 'Create an account',
+      'Just an email address and password — add the rest in the app later.',
+    signupEmailPlaceholder: 'Email address',
+    signupPasswordPlaceholder: 'Password (min. 8 characters)',
+    signupSubmitButton: 'Create account',
+    signupFillRequired: 'Enter an email address and password.',
+    signupGenericError: "Creating your account didn't work. Please try again.",
+    signupSuccessTitle: 'Your taste profile is saved',
+    signupSuccessBody: 'A fresh stack is waiting for you tomorrow.',
+    signupOpenApp: 'Open the app',
   },
 };
