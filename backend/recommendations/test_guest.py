@@ -64,6 +64,9 @@ class GuestStartTests(GuestTestBase):
         response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
         self.assertEqual(response.status_code, 200)
         body = response.json()
+        # The mobile isGuestDeckEnabled narrowing requires an explicit flag
+        # on SUCCESS too — a missing field rendered as "feature off" live.
+        self.assertIs(body['enabled'], True)
         self.assertTrue(body['token'])
         cfg = SwipeSettings.load()
         self.assertEqual(body['deck_size'], cfg.guest_deck_size)

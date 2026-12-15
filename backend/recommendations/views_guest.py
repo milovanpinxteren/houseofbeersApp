@@ -97,6 +97,12 @@ class GuestStartView(APIView):
               campaign=campaign_code or None, deck_size=len(cards))
 
         return Response({
+            # Same idiom as the member SwipeDeckView: the success body carries
+            # an explicit enabled flag, because the mobile narrowing helper
+            # (isGuestDeckEnabled) checks `enabled === true` — without it every
+            # SUCCESSFUL start rendered as "Bierhoppen is er even niet"
+            # (found live 2026-12-15, first incognito visitor).
+            'enabled': True,
             'token': session.token,
             'deck_size': len(cards),
             'cards': cards,
