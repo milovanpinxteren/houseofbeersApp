@@ -1000,4 +1000,42 @@ export default {
     address: 'Prior van Millstraat 2, Uden',
     route: 'Route',
   },
+
+  // Publieke Bierhoppen-funnel voor bezoekers zonder account (/bierhoppen).
+  guest: {
+    introTitle: 'Bierhoppen',
+    introPitch: 'Swipe door onze bieren, wij stellen jouw perfecte pakket samen.',
+    startButton: 'Begin met swipen',
+    unavailableTitle: 'Bierhoppen is er even niet',
+    unavailableBody: 'Bierhoppen is even niet beschikbaar. Probeer het later nog eens.',
+    startFailed: 'Starten lukte niet. Probeer het nog eens.',
+    progress: 'Nog {{count}} van {{total}}',
+
+    formTitle: 'Stel je pakket samen',
+    formBody: 'Hoeveel bieren wil je, en wat mag het kosten?',
+    countLabel: 'Aantal bieren',
+    budgetLabel: 'Budget',
+    budgetInvalid: 'Kies een budget tussen €5 en €250.',
+    buildButton: 'Stel mijn pakket samen',
+    buildingButton: 'Pakket samenstellen…',
+    notEnoughSwipes: 'We hebben nog niet genoeg van je gezien. Swipe eerst het stapeltje verder.',
+    notEnoughBeers:
+      'Met dit budget vonden we geen passend pakket. Probeer een hoger budget.',
+    packUnavailable: 'Het samenstellen van je pakket lukt nu even niet. Probeer het straks opnieuw.',
+    backToForm: 'Terug naar het formulier',
+
+    resultTitle: 'Jouw pakket',
+    resultCount: {
+      one: '{{count}} bier',
+      other: '{{count}} bieren',
+    },
+    resultTotal: 'Totaal {{price}}',
+    resultWithinBudget: 'Binnen budget',
+    resultOverBudget: 'Net boven je budget',
+    orderButton: 'Bestel bij House of Beers',
+    signupNudgeTitle: 'Bewaar je smaakprofiel',
+    signupNudgeBody:
+      'Maak een account en we onthouden wat je lekker vindt — morgen staat er een nieuw stapeltje voor je klaar.',
+    signupNudgeButton: 'Maak een account',
+  },
 };

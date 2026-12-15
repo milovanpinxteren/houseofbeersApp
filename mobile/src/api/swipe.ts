@@ -26,6 +26,12 @@ export interface SwipeCard {
   /** Decimal string, e.g. "6.50". Null on a card rebuilt from a snapshot. */
   price: string | null;
   image_url: string;
+  /**
+   * 1-5 photo URLs, featured first. Optional/absent on older cached
+   * payloads — callers should use `cardImages()` from `BierhoppenCard`
+   * (falls back to `[image_url]`) rather than reading this directly.
+   */
+  image_urls?: string[];
   /** May be an empty string. */
   description: string;
   product_url: string;

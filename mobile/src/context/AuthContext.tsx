@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { getTokens, clearTokens } from '../api/client';
 import { getMe, login as apiLogin, logout as apiLogout, register as apiRegister, LinkStatus } from '../api/auth';
 import { syncExistingSubscription } from '../utils/webPush';
+import { claimGuestSession } from '../api/guest';
+import { clearGuestSession, getStoredGuestToken } from '../utils/guestSession';
 
 interface User {
   id: number;
@@ -43,6 +45,26 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+/**
+ * Fold a guest Bierhoppen session (see `src/components/guest/`) into the
+ * now-authenticated member's taste profile. Best-effort and non-blocking:
+ * `AuthProvider` sits ABOVE `ToastProvider` in `app/_layout.tsx`, so there
+ * is no toast context reachable here to report success or failure, and
+ * auth itself must never fail because this did. The stored session is
+ * cleared either way — a failed claim is not worth retrying forever.
+ */
+async function claimGuestSessionIfAny(): Promise<void> {
+  const token = getStoredGuestToken();
+  if (!token) return;
+  try {
+    await claimGuestSession(token);
+  } catch (err) {
+    console.log('[Auth] Guest session claim failed:', err);
+  } finally {
+    clearGuestSession();
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -93,6 +115,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await apiLogin({ email, password });
     const userData = await getMe();
     setUser(userData);
+    // Covers register() too, since it calls this login() at the end — one
+    // call site for "after a successful login AND after successful
+    // register". Deliberately not awaited: claiming must never delay auth.
+    void claimGuestSessionIfAny();
   }
 
   async function register(

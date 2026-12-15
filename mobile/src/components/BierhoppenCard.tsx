@@ -1,8 +1,10 @@
-import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
+  GestureResponderEvent,
   Image,
+  LayoutChangeEvent,
   PanResponder,
   Platform,
   Pressable,
@@ -62,6 +64,18 @@ const EXIT_DURATION_MAX = 320;
 const BUTTON_EXIT_DURATION = 210;
 
 /**
+ * Tap-to-cycle photo zones: a tap right of this fraction of the card's
+ * width advances to the next image, left of it goes back — the Tinder/IG
+ * Stories split (right side bigger, since "next" is the common gesture).
+ */
+const IMAGE_TAP_SPLIT = 0.4;
+/** Above this travel (px) a touch is a drag, not a tap. Matches the drag
+ *  activation offset so the two thresholds never disagree. */
+const TAP_MAX_MOVEMENT = ACTIVATE_OFFSET;
+/** Above this duration (ms) a touch is a long-press, not a tap. */
+const TAP_MAX_DURATION_MS = 400;
+
+/**
  * Light confirmation when a verdict commits. Same guard as the UI kit's
  * Button: haptics are a native-only affordance and never throw into the
  * animation.
@@ -81,6 +95,16 @@ export function priceLabel(price: string | null | undefined): string {
   const value = Number(price);
   if (!isFinite(value)) return '';
   return `€${value.toFixed(2)}`;
+}
+
+/**
+ * A card's photos, featured first. `image_urls` is the multi-photo field;
+ * `image_url` is the single-photo fallback for older cached payloads or a
+ * card with exactly one photo. Never returns a mix of the two.
+ */
+export function cardImages(card: SwipeCard): string[] {
+  if (card.image_urls && card.image_urls.length > 0) return card.image_urls;
+  return card.image_url ? [card.image_url] : [];
 }
 
 /** "15234" → "15.2k"; small numbers stay exact. */
@@ -178,12 +202,62 @@ export function BierhoppenCard({
   onInfo?: () => void;
 }) {
   const rating = card.untappd_rating;
+  const images = cardImages(card);
+  // Only the top/interactive card (the one with onInfo wired up) cycles
+  // photos by tap — the peek card behind is static and dimmed anyway.
+  const interactive = !!onInfo;
+
+  const [imageIndex, setImageIndex] = useState(0);
+  // A fresh card (new product_id) always starts on its featured photo —
+  // never on whatever index the PREVIOUS card was showing.
+  useEffect(() => {
+    setImageIndex(0);
+  }, [card.product_id]);
+
+  const tapZoneWidth = useRef(0);
+  const touchStart = useRef<{ x: number; y: number; t: number } | null>(null);
+
+  function onTapZoneLayout(e: LayoutChangeEvent) {
+    tapZoneWidth.current = e.nativeEvent.layout.width;
+  }
+
+  function handleTouchStart(e: GestureResponderEvent) {
+    const { pageX, pageY } = e.nativeEvent;
+    touchStart.current = { x: pageX, y: pageY, t: Date.now() };
+  }
+
+  function handleTouchCancel() {
+    touchStart.current = null;
+  }
+
+  function handleTouchEnd(e: GestureResponderEvent) {
+    const start = touchStart.current;
+    touchStart.current = null;
+    if (!start) return;
+    const { pageX, pageY } = e.nativeEvent;
+    const dx = pageX - start.x;
+    const dy = pageY - start.y;
+    const dt = Date.now() - start.t;
+    // A real drag/long-press is not a tap — the PanResponder on the
+    // container handles those (and, past the activation offset, steals the
+    // gesture before it ever reaches here).
+    if (Math.abs(dx) > TAP_MAX_MOVEMENT || Math.abs(dy) > TAP_MAX_MOVEMENT) return;
+    if (dt > TAP_MAX_DURATION_MS) return;
+    const width = tapZoneWidth.current || 1;
+    const ratio = e.nativeEvent.locationX / width;
+    setImageIndex((i) => {
+      if (ratio < IMAGE_TAP_SPLIT) return Math.max(0, i - 1);
+      return Math.min(images.length - 1, i + 1);
+    });
+  }
+
+  const activeImage = images[imageIndex] ?? images[0];
 
   return (
     <View style={styles.face}>
-      {card.image_url ? (
+      {activeImage ? (
         <Image
-          source={{ uri: shopifyImage(card.image_url, IMAGE_WIDTH.card) }}
+          source={{ uri: shopifyImage(activeImage, IMAGE_WIDTH.card) }}
           style={StyleSheet.absoluteFill}
           resizeMode="cover"
         />
@@ -207,6 +281,39 @@ export function BierhoppenCard({
         style={styles.bottomScrim}
         pointerEvents="none"
       />
+
+      {/* Tap-to-cycle hit area: plain touch handlers, NOT a Pressable/
+          Touchable. A Touchable here would negotiate its own responder and
+          compete with the stack's PanResponder for the drag gesture; plain
+          onTouchStart/onTouchEnd just observe the same touch stream the
+          PanResponder already arbitrates (onStartShouldSetPanResponder is
+          false there, so taps always reach this layer, and a real drag past
+          the activation offset gets captured away before a tap would ever
+          fire). Sits below the ⓘ / rail / controls (no zIndex, they have
+          one) so those keep first claim on their own small hit areas. */}
+      {interactive && images.length > 1 && (
+        <View
+          style={StyleSheet.absoluteFill}
+          onLayout={onTapZoneLayout}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchCancel}
+        />
+      )}
+
+      {/* Tinder-style segment indicator — one thin bar per photo, the
+          active one lit. Purely decorative (pointerEvents none) and inset
+          from the right so it never visually fights the ⓘ button. */}
+      {images.length > 1 && (
+        <View style={styles.segmentRow} pointerEvents="none">
+          {images.map((uri, index) => (
+            <View
+              key={uri + index}
+              style={[styles.segmentBar, index === imageIndex && styles.segmentBarActive]}
+            />
+          ))}
+        </View>
+      )}
 
       {/* ⓘ in the card's top-right corner (Milo), clear of the content block;
           the NOPE stamp is nudged down so the two never collide. */}
@@ -301,6 +408,13 @@ interface StackProps {
   onToggleFavorite: (card: SwipeCard) => void;
   onOrder: (card: SwipeCard) => void;
   onShare: (card: SwipeCard) => void;
+  /**
+   * Hides the favorite/share/order action rail entirely (the guest funnel
+   * has no favorites, nothing to share to, and no cart link on its cards).
+   * The three callbacks above stay required props — they are simply never
+   * invoked — so this is additive and the member screen is unaffected.
+   */
+  hideActions?: boolean;
 }
 
 /**
@@ -534,14 +648,18 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
           <BierhoppenCard
             card={top}
             onInfo={() => setInfoOpen(true)}
-            actions={{
-              isFavorite: props.favoriteIds.has(top.product_id) || top.is_favorite,
-              favoriteBusy: props.busyFavoriteIds.has(top.product_id),
-              onToggleFavorite: () => props.onToggleFavorite(top),
-              onOrder: () => props.onOrder(top),
-              onShare: () => props.onShare(top),
-              canOrder: !!top.cart_url,
-            }}
+            actions={
+              props.hideActions
+                ? undefined
+                : {
+                    isFavorite: props.favoriteIds.has(top.product_id) || top.is_favorite,
+                    favoriteBusy: props.busyFavoriteIds.has(top.product_id),
+                    onToggleFavorite: () => props.onToggleFavorite(top),
+                    onOrder: () => props.onOrder(top),
+                    onShare: () => props.onShare(top),
+                    canOrder: !!top.cart_url,
+                  }
+            }
           />
 
           {/* Drag feedback: a wash of colour plus a corner stamp. */}
@@ -707,6 +825,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     marginTop: 3,
+  },
+  segmentRow: {
+    position: 'absolute',
+    top: spacing.xs,
+    left: spacing.sm,
+    // Clear of the 32px ⓘ circle (right: spacing.sm) plus a little air.
+    right: spacing.sm + 32 + spacing.xs,
+    flexDirection: 'row',
+    gap: 4,
+  },
+  segmentBar: {
+    flex: 1,
+    height: 3,
+    borderRadius: borderRadius.pill,
+    backgroundColor: 'rgba(245, 239, 228, 0.3)',
+  },
+  segmentBarActive: {
+    backgroundColor: colors.primary,
   },
   infoButton: {
     position: 'absolute',

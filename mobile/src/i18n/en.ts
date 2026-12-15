@@ -993,4 +993,41 @@ export default {
     address: 'Prior van Millstraat 2, Uden',
     route: 'Route',
   },
+
+  // Public Bierhoppen funnel for visitors with no account (/bierhoppen).
+  guest: {
+    introTitle: 'Bierhoppen',
+    introPitch: "Swipe through our beers, and we'll put together your perfect pack.",
+    startButton: 'Start swiping',
+    unavailableTitle: 'Bierhoppen is off right now',
+    unavailableBody: 'Bierhoppen is not available right now. Please check back later.',
+    startFailed: "That didn't work. Please try again.",
+    progress: '{{count}} of {{total}} left',
+
+    formTitle: 'Build your pack',
+    formBody: 'How many beers do you want, and what should it cost?',
+    countLabel: 'Number of beers',
+    budgetLabel: 'Budget',
+    budgetInvalid: 'Choose a budget between €5 and €250.',
+    buildButton: 'Build my pack',
+    buildingButton: 'Building your pack…',
+    notEnoughSwipes: "We haven't seen enough from you yet. Swipe through the stack first.",
+    notEnoughBeers: "We couldn't build a matching pack at this budget. Try a higher budget.",
+    packUnavailable: "We can't build your pack right now. Please try again shortly.",
+    backToForm: 'Back to the form',
+
+    resultTitle: 'Your pack',
+    resultCount: {
+      one: '{{count}} beer',
+      other: '{{count}} beers',
+    },
+    resultTotal: 'Total {{price}}',
+    resultWithinBudget: 'Within budget',
+    resultOverBudget: 'Just over your budget',
+    orderButton: 'Order from House of Beers',
+    signupNudgeTitle: 'Save your taste profile',
+    signupNudgeBody:
+      "Make an account and we'll remember what you like — a fresh stack is waiting for you tomorrow.",
+    signupNudgeButton: 'Create an account',
+  },
 };
