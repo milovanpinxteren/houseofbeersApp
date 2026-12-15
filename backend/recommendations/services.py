@@ -262,6 +262,27 @@ class RecommendationService:
 
         return self._make_request('POST', '/sixpack/', json=payload)
 
+    def push_swipe_signals(self, signals: list) -> dict:
+        """
+        Push a batch of Bierhoppen swipe signals (member + unclaimed guest)
+        to the recommender's signals endpoint for the nightly export
+        (`tasks_signals.export_swipe_signals`).
+
+        Caller must already have verified `settings.RECOMMENDER_API_KEY` is
+        non-empty — unlike every other call in this service, the signals
+        endpoint fails closed (403) without the key, and the export task
+        skips entirely rather than calling and collecting 403s.
+
+        Args:
+            signals: list of wire-shape dicts (see tasks_signals), max 1000.
+
+        Returns:
+            `{received, created, updated, skipped}`.
+        """
+        return self._make_request(
+            'POST', '/signals/swipes/', json={'signals': signals}
+        )
+
     def get_task_status(self, task_id: str, timeout: int = None) -> dict:
         """Poll for async task status."""
         kwargs = {}

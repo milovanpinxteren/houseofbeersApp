@@ -260,6 +260,45 @@ class SwipeEvent(models.Model):
         return f"{self.user_id}:{self.product_id} {self.verdict} ({self.source})"
 
 
+class SignalExportState(models.Model):
+    """
+    Single-row watermark for the nightly swipe-signal export to the Beer
+    Recommender (see `tasks_signals.export_swipe_signals`).
+
+    `last_exported_at` is only advanced AFTER every batch of a run succeeds —
+    a cache key is not durable enough here (a lost watermark just means a
+    harmless but noisy full re-export; the recommender's upsert is
+    idempotent and replay-safe on either side). Same singleton idiom as
+    `SwipeSettings.load()`.
+    """
+
+    last_exported_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'recommendations_signal_export_state'
+        verbose_name = 'Bierhoppen signaal-export status'
+        verbose_name_plural = 'Bierhoppen signaal-export status'
+
+    def __str__(self):
+        return f"Signal export watermark: {self.last_exported_at or 'never'}"
+
+    def save(self, *args, **kwargs):
+        # Singleton: there is only ever one state row.
+        self.pk = 1
+        kwargs.pop('force_insert', None)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        # Never delete the singleton.
+        pass
+
+    @classmethod
+    def load(cls):
+        """Get the state row, creating it with defaults if absent."""
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
 class UserTasteProfile(models.Model):
     """
     Nightly distillation of a member's swipes — the reusable asset for push

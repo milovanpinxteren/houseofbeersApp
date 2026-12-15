@@ -385,6 +385,13 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'analytics.tasks.scan_attributed_orders',
         'schedule': crontab(hour=5, minute=0),
     },
+    # Pushes Bierhoppen swipe signals (member + unclaimed guest) to the Beer
+    # Recommender's signals endpoint, incremental via a stored watermark.
+    # 5:15 is free (3:00/3:30/3:45/4:00/4:15/4:30/4:45/5:00 are taken).
+    'export-swipe-signals': {
+        'task': 'recommendations.tasks_signals.export_swipe_signals',
+        'schedule': crontab(hour=5, minute=15),
+    },
 }
 
 # Web Push (VAPID)
