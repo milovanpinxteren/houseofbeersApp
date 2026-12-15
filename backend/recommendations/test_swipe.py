@@ -673,6 +673,71 @@ class MinimumCardDataTests(SwipeTestBase):
         self.assertEqual(skip_logs, [])
 
 
+class ImageRequiredTests(SwipeTestBase):
+    """
+    A swipe card with no photo is useless, even when it carries real beer
+    data (style/abv/untappd rating) — production has real beers like this
+    (e.g. "Cantillon Kriek 100% Lambic Bio 2024") that must never be served.
+    """
+
+    def _pool_ids(self, products):
+        prime_cache(products)
+        SwipeDeck.objects.all().delete()
+        cfg = SwipeSettings.load()
+        pool = services_swipe._candidate_pool(
+            self.user, services_swipe._get_rich_products(), cfg
+        )
+        return {str(p['id']) for p in pool}
+
+    def test_product_without_image_is_excluded_from_pool(self):
+        products = [make_product(i) for i in range(4)]
+        products[0]['image_url'] = ''
+        pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+        self.assertIn('1001', pool)
+
+    def test_product_with_whitespace_only_image_is_excluded(self):
+        products = [make_product(i) for i in range(4)]
+        products[0]['image_url'] = '   '
+        pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+
+    def test_identical_product_with_image_stays_in(self):
+        products = [make_product(i) for i in range(2)]
+        products[0]['image_url'] = ''
+        pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+        self.assertIn('1001', pool)
+
+    def test_image_less_product_never_appears_in_a_generated_deck(self):
+        cfg = SwipeSettings.load()
+        cfg.deck_size = 5
+        cfg.save()
+        products = [make_product(i) for i in range(5)]
+        products[0]['image_url'] = ''
+        prime_cache(products)
+
+        deck = get_or_create_deck(self.user)
+        self.assertNotIn('1000', deck.product_ids)
+        # the remaining 4 image-having products fill the (short) deck
+        self.assertEqual(len(deck.product_ids), 4)
+
+    def test_skip_count_is_logged_once_per_pool_build(self):
+        products = [make_product(i) for i in range(4)]
+        products[0]['image_url'] = ''
+        products[1]['image_url'] = ''
+        with patch.object(services_swipe.logger, 'info') as mock_info:
+            pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+        self.assertNotIn('1001', pool)
+        skip_logs = [
+            call for call in mock_info.call_args_list
+            if 'no image_url' in str(call)
+        ]
+        self.assertEqual(len(skip_logs), 1)
+        self.assertIn('2', str(skip_logs[0]))
+
+
 class RecordSwipeTests(SwipeTestBase):
 
     def setUp(self):
@@ -752,7 +817,7 @@ class RecordSwipeTests(SwipeTestBase):
         SwipeDeck.objects.all().delete()
         # Force the product into today's deck by shrinking the catalogue
         prime_cache([product])
-        remaining, completed = record_swipe(self.user, str(product['id']), 'like')
+        remaining, completed, _position = record_swipe(self.user, str(product['id']), 'like')
         self.assertEqual(remaining, 0)
         self.assertTrue(completed)
 
@@ -814,6 +879,11 @@ class AnalyticsEventTests(SwipeTestBase):
         )
         self.assertEqual(swipes.count(), len(deck_ids))
         self.assertEqual(swipes.first().metadata.get('verdict'), 'skip')
+
+        # position metadata matches each card's 0-based spot in the deck
+        for index, product_id in enumerate(deck_ids):
+            event = swipes.get(metadata__product_id=product_id)
+            self.assertEqual(event.metadata.get('position'), index)
 
         # Completion fires exactly once, also after re-posting a card
         self.client.post('/api/recommendations/swipe/', {

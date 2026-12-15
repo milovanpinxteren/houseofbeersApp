@@ -191,12 +191,12 @@ class SwipeView(APIView):
         ).exists()
 
         try:
-            remaining, completed = record_swipe(request.user, product_id, verdict)
+            remaining, completed, position = record_swipe(request.user, product_id, verdict)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         track('bierhoppen_swipe', user=request.user,
-              product_id=product_id, verdict=verdict)
+              product_id=product_id, verdict=verdict, position=position)
         if completed and not was_completed:
             track('bierhoppen_deck_completed', user=request.user,
                   date=today.isoformat())

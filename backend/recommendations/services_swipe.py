@@ -325,6 +325,7 @@ def _candidate_pool(user, products, cfg) -> list:
     excluded_types = _csv_set(cfg.excluded_product_types)
     now = timezone.now()
     skipped_min_data = 0
+    skipped_no_image = 0
 
     blocked = set()
     rows = BeerSwipe.objects.filter(user=user).values_list(
@@ -366,12 +367,20 @@ def _candidate_pool(user, products, cfg) -> list:
         if not _has_judgeable_data(product):
             skipped_min_data += 1
             continue
+        if not (product.get('image_url') or '').strip():
+            skipped_no_image += 1
+            continue
         pool.append(product)
 
     if skipped_min_data:
         logger.info(
             f"_candidate_pool: skipped {skipped_min_data} product(s) with no "
             "judgeable beer data (no style/abv/untappd rating)"
+        )
+    if skipped_no_image:
+        logger.info(
+            f"_candidate_pool: skipped {skipped_no_image} product(s) with no "
+            "image_url"
         )
     return pool
 
@@ -659,7 +668,8 @@ def record_swipe(user, product_id, verdict, date=None):
     """
     Record one verdict. The product must be in today's deck.
 
-    Returns (remaining_count, completed).
+    Returns (remaining_count, completed, position) — `position` is the
+    card's 0-based position in today's deck.
     Raises ValueError for an unknown verdict or a product that isn't in
     today's deck (the view turns that into a 400).
     """
@@ -676,6 +686,7 @@ def record_swipe(user, product_id, verdict, date=None):
         raise ValueError(str(exc)) from exc
     if product_id not in deck.product_ids:
         raise ValueError("Product is not in today's deck")
+    position = deck.product_ids.index(product_id)
 
     cached = products_by_id()
     product = cached.get(product_id)
@@ -705,7 +716,7 @@ def record_swipe(user, product_id, verdict, date=None):
 
     remaining, _swiped = deck_state(user, deck, cached)
     completed = _maybe_complete(deck, remaining)
-    return len(remaining), completed
+    return len(remaining), completed, position
 
 
 def _append_event(swipe, verdict, deck_date, source):
