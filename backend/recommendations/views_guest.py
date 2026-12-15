@@ -25,7 +25,9 @@ from .models_swipe import SwipeSettings
 from .services import RecommendationAPIError, RecommendationService
 from .services_guest import (
     MIN_SWIPES_FOR_PACK,
+    DeckLimitReached,
     claim_guest_session,
+    extend_guest_session,
     guest_feedback_payload,
     record_guest_swipe,
     start_guest_session,
@@ -122,6 +124,10 @@ class GuestPackThrottle(ScopedRateThrottle):
     scope = 'guest_pack'
 
 
+class GuestMoreThrottle(ScopedRateThrottle):
+    scope = 'guest_more'
+
+
 class GuestClaimThrottle(ScopedRateThrottle):
     scope = 'guest_claim'
 
@@ -212,6 +218,57 @@ class GuestSwipeView(APIView):
             'recorded': True,
             'remaining': remaining,
             'completed': completed,
+        })
+
+
+class GuestMoreView(APIView):
+    """Deal another batch of NEW cards onto a guest session's deck — the
+    "deal me more" escape hatch for a guest who runs out of cards."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [GuestMoreThrottle]
+
+    def post(self, request):
+        cfg = SwipeSettings.load()
+        if not cfg.guest_enabled:
+            return Response({'enabled': False})
+
+        token = str(request.data.get('token') or '').strip()
+        if not token:
+            return Response(
+                {'error': 'token is required'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        session = GuestSession.objects.filter(token=token).first()
+        if session is None:
+            return Response(
+                {'error': 'unknown_token'}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if session.claimed_by_id:
+            return Response(
+                {'error': 'session_claimed'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            new_products = extend_guest_session(session, cfg)
+        except DeckLimitReached:
+            return Response(
+                {'error': 'deck_limit'}, status=status.HTTP_400_BAD_REQUEST
+            )
+        except CatalogUnavailable:
+            # Same quiet response as start/swipe/pack: the catalog itself is
+            # unavailable, not just this session's candidate pool.
+            return Response({'enabled': False})
+
+        cards = [_guest_card(product) for product in new_products]
+        deck_size = len(session.deck_items or [])
+
+        track('bierhoppen_guest_more', user=None, new_total=deck_size)
+
+        return Response({
+            'enabled': True,
+            'cards': cards,
+            'deck_size': deck_size,
         })
 
 

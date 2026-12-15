@@ -192,22 +192,24 @@ def _snapshot_from_product(product) -> dict:
 # Taste (live, from the raw swipes)
 # ---------------------------------------------------------------------------
 
-def compute_user_taste(user) -> dict:
+def _taste_from_rows(rows) -> dict:
     """
-    Per-style like-rate with Laplace smoothing, from one query over the
-    user's swipes. Skips are counted as observations (they tell us the style
-    was seen) but excluded from the like-rate itself.
+    Shared core of `compute_user_taste()`: per-style like-rate with Laplace
+    smoothing over an iterable of `(style, verdict, price)` rows. Skips are
+    counted as observations (they tell us the style was seen) but excluded
+    from the like-rate itself.
 
     Also carries a `price` bucket (`{'count', 'p50', 'p90'}`) distilled from
     liked beers' snapshot prices — the input to `price_ceiling()` below.
+
+    Extracted so the guest funnel's `services_guest.compute_guest_taste()`
+    can reuse the exact same logic over `GuestSwipe` rows instead of
+    `BeerSwipe` rows, without duplicating it.
     """
     styles = {}
     totals = {LIKE: 0, DISLIKE: 0, SKIP: 0}
     liked_prices = []
 
-    rows = BeerSwipe.objects.filter(user=user).values_list(
-        'style', 'verdict', 'price'
-    )
     for style, verdict, price in rows:
         key = _norm(style)
         bucket = styles.setdefault(key, {'likes': 0, 'dislikes': 0, 'skips': 0})
@@ -241,6 +243,17 @@ def compute_user_taste(user) -> dict:
         'total_swipes': sum(totals.values()),
         'price': price,
     }
+
+
+def compute_user_taste(user) -> dict:
+    """
+    Per-style like-rate with Laplace smoothing, from one query over the
+    user's swipes. See `_taste_from_rows()` for the shared core.
+    """
+    rows = BeerSwipe.objects.filter(user=user).values_list(
+        'style', 'verdict', 'price'
+    )
+    return _taste_from_rows(rows)
 
 
 def _affinity(product, taste) -> float:
@@ -495,9 +508,15 @@ def _enforce_stretch_cap(picked, scored_pool, ceiling: Decimal, stretch_slots: i
 
 
 def _assemble_deck(pool, taste, deck_size, user, date, ceiling: Decimal,
-                   stretch_slots: int) -> list:
+                   stretch_slots: int, seed: str = None) -> list:
     """~60% exploit / ~25% explore / ~15% wildcard, deduped, then the
-    price-stretch cap is enforced on the assembled deck."""
+    price-stretch cap is enforced on the assembled deck.
+
+    `seed`, when given, replaces the default `f"wild:{user.id}:{date.isoformat()}"`
+    wildcard-shuffle seed — the guest funnel's `services_guest.extend_guest_session()`
+    has no user/date (anonymous), only a session token + running deck size, and
+    passes `user=None, date=None` along with its own seed.
+    """
     if deck_size <= 0 or not pool:
         return []
 
@@ -550,7 +569,8 @@ def _assemble_deck(pool, taste, deck_size, user, date, ceiling: Decimal,
 
     if len(picked) < target:
         rest = [p for p in scored if str(p['id']) not in picked_ids]
-        random.Random(f"wild:{user.id}:{date.isoformat()}").shuffle(rest)
+        wild_seed = seed if seed is not None else f"wild:{user.id}:{date.isoformat()}"
+        random.Random(wild_seed).shuffle(rest)
         for product in rest:
             if len(picked) >= target:
                 break

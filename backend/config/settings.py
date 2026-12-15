@@ -167,6 +167,7 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'guest_start': '10/hour',
         'guest_swipe': '60/min',
+        'guest_more': '30/hour',
         'guest_pack': '10/hour',
         'guest_claim': '10/hour',
     },

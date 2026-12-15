@@ -46,6 +46,7 @@ class UsageEvent(models.Model):
         ('bierhoppen_swipe', 'Bierhoppen Swipe'),
         ('bierhoppen_deck_completed', 'Bierhoppen Deck Completed'),
         ('bierhoppen_guest_start', 'Bierhoppen Guest Start'),
+        ('bierhoppen_guest_more', 'Bierhoppen Guest More'),
         ('bierhoppen_guest_pack', 'Bierhoppen Guest Pack'),
         ('bierhoppen_guest_claim', 'Bierhoppen Guest Claim'),
     ]

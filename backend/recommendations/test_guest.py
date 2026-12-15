@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 from recommendations.models_guest import GuestSession, GuestSwipe
 from recommendations.models_swipe import BeerSwipe, SwipeSettings, UserTasteProfile
 from recommendations.services import RecommendationAPIError, RecommendationService
-from recommendations.services_guest import MIN_SWIPES_FOR_PACK
+from recommendations.services_guest import EXTEND_BATCH, MAX_GUEST_DECK, MIN_SWIPES_FOR_PACK
 from recommendations.test_swipe import make_product, prime_cache
 
 User = get_user_model()
@@ -37,7 +37,7 @@ class GuestTestBase(TestCase):
     def tearDown(self):
         cache.clear()
 
-    def _make_session(self, product_ids=None, claimed_by=None):
+    def _make_session(self, product_ids=None, claimed_by=None, token=None):
         """Create a GuestSession directly (bypassing /guest/start/) so swipe
         and pack tests don't depend on deck composition."""
         product_ids = product_ids or [str(1000 + i) for i in range(20)]
@@ -45,7 +45,7 @@ class GuestTestBase(TestCase):
             {'product_id': pid, 'position': i} for i, pid in enumerate(product_ids)
         ]
         return GuestSession.objects.create(
-            token='test-token-' + ('claimed' if claimed_by else 'open'),
+            token=token or ('test-token-' + ('claimed' if claimed_by else 'open')),
             deck_items=deck_items,
             claimed_by=claimed_by,
             claimed_at=timezone.now() if claimed_by else None,
@@ -243,6 +243,148 @@ class GuestSwipeTests(GuestTestBase):
             self.assertEqual(response.json()['completed'], expected)
 
 
+class GuestMoreTests(GuestTestBase):
+    """POST /api/recommendations/guest/more/ — deal another batch of cards."""
+
+    def setUp(self):
+        super().setUp()
+        # First 20 of the 40 primed products are the starting deck; the
+        # other 20 (1020-1039) are free candidates for extension batches.
+        self.session = self._make_session()
+
+    def test_more_deals_batch_of_new_cards_no_overlap_and_grows_deck(self):
+        before_ids = set(self.session.product_ids)
+
+        response = self.client.post('/api/recommendations/guest/more/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertIs(body['enabled'], True)
+        self.assertEqual(len(body['cards']), EXTEND_BATCH)
+
+        new_ids = {card['product_id'] for card in body['cards']}
+        self.assertEqual(new_ids & before_ids, set())
+
+        self.session.refresh_from_db()
+        self.assertEqual(len(self.session.deck_items), 20 + EXTEND_BATCH)
+        self.assertEqual(body['deck_size'], len(self.session.deck_items))
+
+        # Positions continue from where the original deck left off.
+        positions = sorted(item['position'] for item in self.session.deck_items)
+        self.assertEqual(positions, list(range(20 + EXTEND_BATCH)))
+
+    def test_second_call_deals_different_cards_again(self):
+        first = self.client.post('/api/recommendations/guest/more/', {
+            'token': self.session.token,
+        }, format='json')
+        first_ids = {card['product_id'] for card in first.json()['cards']}
+
+        second = self.client.post('/api/recommendations/guest/more/', {
+            'token': self.session.token,
+        }, format='json')
+        second_ids = {card['product_id'] for card in second.json()['cards']}
+
+        self.assertEqual(first_ids & second_ids, set())
+        self.session.refresh_from_db()
+        self.assertEqual(len(self.session.deck_items), 20 + 2 * EXTEND_BATCH)
+
+    def test_deck_at_cap_rejected(self):
+        session = self._make_session(
+            product_ids=[f'cap{i}' for i in range(MAX_GUEST_DECK)],
+            token='test-token-at-cap',
+        )
+        response = self.client.post('/api/recommendations/guest/more/', {
+            'token': session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'deck_limit')
+
+    def test_unknown_token_rejected(self):
+        response = self.client.post('/api/recommendations/guest/more/', {
+            'token': 'does-not-exist',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'unknown_token')
+
+    def test_claimed_session_rejected(self):
+        user = User.objects.create_user(
+            email='claimer-more@example.com', password='pw12345!',
+            username='claimer-more@example.com',
+        )
+        self.session.claimed_by = user
+        self.session.claimed_at = timezone.now()
+        self.session.save()
+
+        response = self.client.post('/api/recommendations/guest/more/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'session_claimed')
+
+    def test_guest_disabled_short_circuits_more(self):
+        cfg = SwipeSettings.load()
+        cfg.guest_enabled = False
+        cfg.save()
+        response = self.client.post('/api/recommendations/guest/more/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.json(), {'enabled': False})
+
+    def test_empty_catalog_returns_disabled(self):
+        cache.clear()
+        with patch('users.services.shopify.ShopifyService') as MockService:
+            MockService.return_value.get_active_products_rich.return_value = []
+            response = self.client.post('/api/recommendations/guest/more/', {
+                'token': self.session.token,
+            }, format='json')
+        self.assertEqual(response.json(), {'enabled': False})
+
+    def test_analytics_event_fired_with_no_user(self):
+        from analytics.models import UsageEvent
+
+        self.client.post('/api/recommendations/guest/more/', {
+            'token': self.session.token,
+        }, format='json')
+        event = UsageEvent.objects.get(event_type='bierhoppen_guest_more')
+        self.assertIsNone(event.user)
+
+    def test_scored_path_respects_price_ceiling_with_cheap_likes(self):
+        """With >=5 GuestSwipes the batch is a scored assembly; cheap likes
+        don't raise the ceiling, and stretch_slots=0 means nothing above the
+        configured ceiling may survive in the dealt batch."""
+        cheap = [make_product(i, price='4.50', rating=3.8) for i in range(30)]
+        expensive = [make_product(30 + i, price='25.00', rating=4.5) for i in range(5)]
+        prime_cache(cheap + expensive)
+
+        cfg = SwipeSettings.load()
+        cfg.price_stretch_slots = 0
+        cfg.save()
+
+        # 15 of the cheap products already in the deck; the rest (15 cheap +
+        # 5 expensive) are available candidates for the extension batch.
+        deck_ids = [str(1000 + i) for i in range(15)]
+        session = self._make_session(product_ids=deck_ids, token='test-token-scored-path')
+        GuestSwipe.objects.bulk_create([
+            GuestSwipe(
+                session=session, product_id=deck_ids[i],
+                verdict=BeerSwipe.VERDICT_LIKE, price=Decimal('4.50'), style='IPA',
+            )
+            for i in range(5)
+        ])
+
+        response = self.client.post('/api/recommendations/guest/more/', {
+            'token': session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(len(body['cards']), EXTEND_BATCH)
+
+        ceiling = cfg.coldstart_max_price
+        for card in body['cards']:
+            self.assertLessEqual(Decimal(str(card['price'])), ceiling)
+
+
 class GuestPackTests(GuestTestBase):
 
     def setUp(self):
@@ -287,6 +429,25 @@ class GuestPackTests(GuestTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()['error'], 'not_enough_swipes')
 
+    def test_four_swipes_rejected_as_not_enough(self):
+        """PO decision 2026-12-15: the floor is 5 swipes, not 10."""
+        self._seed_swipes(self.session, count=4)
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': self.session.token, 'count': 2, 'budget': 20,
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'not_enough_swipes')
+
+    def test_five_swipes_proceeds_to_recommender(self):
+        self._seed_swipes(self.session, count=5)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()) as mocked:
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.assertEqual(response.status_code, 200)
+        mocked.assert_called_once()
+
     def test_count_out_of_bounds_rejected(self):
         self._seed_swipes(self.session)
         for count in (0, 11):
@@ -310,7 +471,7 @@ class GuestPackTests(GuestTestBase):
         self.assertEqual(response.status_code, 400)
 
     def test_successful_pack_maps_recommender_response_and_cart_url(self):
-        self._seed_swipes(self.session)
+        self._seed_swipes(self.session, count=10)
         with patch.object(RecommendationService, 'get_guest_pack',
                           return_value=self._mock_pack_response()) as mocked:
             response = self.client.post('/api/recommendations/guest/pack/', {
@@ -336,7 +497,7 @@ class GuestPackTests(GuestTestBase):
         kwargs = mocked.call_args.kwargs
         self.assertEqual(kwargs['count'], 2)
         self.assertEqual(kwargs['budget'], 20.0)
-        self.assertEqual(len(kwargs['feedback']['liked_ids']), MIN_SWIPES_FOR_PACK)
+        self.assertEqual(len(kwargs['feedback']['liked_ids']), 10)
 
     def test_not_enough_beers_maps_to_400(self):
         self._seed_swipes(self.session)
@@ -594,5 +755,5 @@ class GuestThrottleConfigTests(TestCase):
 
     def test_scopes_are_configured(self):
         rates = settings.REST_FRAMEWORK.get('DEFAULT_THROTTLE_RATES', {})
-        for scope in ('guest_start', 'guest_swipe', 'guest_pack', 'guest_claim'):
+        for scope in ('guest_start', 'guest_swipe', 'guest_more', 'guest_pack', 'guest_claim'):
             self.assertIn(scope, rates)

@@ -22,9 +22,24 @@ from .models_swipe import BeerSwipe
 
 logger = logging.getLogger(__name__)
 
+
+class DeckLimitReached(Exception):
+    """Raised by `extend_guest_session()` when the session's deck is already
+    at/over `MAX_GUEST_DECK` — the view turns this into a 400 `deck_limit`."""
+    pass
+
 # A guest must have swiped at least this many cards before a pack can be
 # built — mirrors the recommender's own need for a minimal feedback signal.
-MIN_SWIPES_FOR_PACK = 10
+# PO decision 2026-12-15: guests may exit early; 5 is the floor for a usable
+# signal.
+MIN_SWIPES_FOR_PACK = 5
+
+# How many fresh cards one `extend_guest_session()` call deals.
+EXTEND_BATCH = 10
+
+# Hard cap on total deck size across all `/guest/more/` extensions — a
+# session must not grow without bound.
+MAX_GUEST_DECK = 60
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +116,73 @@ def start_guest_session(cfg, campaign_code: str = '') -> tuple:
         token=token, campaign_code=campaign_code or '', deck_items=deck_items,
     )
     return session, ordered
+
+
+def compute_guest_taste(session) -> dict:
+    """
+    Mirrors `services_swipe.compute_user_taste` but reads this session's
+    `GuestSwipe` rows instead of a member's `BeerSwipe` rows — same Laplace
+    affinity + liked-price percentile core (`_taste_from_rows`), shared
+    rather than duplicated.
+    """
+    rows = session.swipes.values_list('style', 'verdict', 'price')
+    return services_swipe._taste_from_rows(rows)
+
+
+def extend_guest_session(session, cfg) -> list:
+    """
+    Deal another `EXTEND_BATCH` of NEW cards onto a guest session's deck —
+    the "deal me more" escape hatch for a guest who runs out of cards.
+
+    The deck gets smarter as the guest swipes: with enough signal
+    (`services_swipe.COLD_START_SWIPES`), the batch is a scored assembly
+    over this session's live taste (mirrors a member's scored deck);
+    otherwise (defensively — extension implies the guest already cleared
+    `MIN_SWIPES_FOR_PACK`) a cold-start diversity pick.
+
+    Returns the ordered list of NEW rich-product dicts and persists them
+    onto `session.deck_items` (continuing positions).
+
+    Raises `DeckLimitReached` when the deck is already at/over
+    `MAX_GUEST_DECK`, and `services_swipe.CatalogUnavailable` when the rich
+    product cache/fetch is empty — same guard as `start_guest_session()`.
+    """
+    current_size = len(session.deck_items or [])
+    if current_size >= MAX_GUEST_DECK:
+        raise DeckLimitReached("Guest deck is already at the hard cap")
+
+    products = services_swipe._get_rich_products()
+    if not products:
+        raise services_swipe.CatalogUnavailable(
+            "Rich product catalog is empty — refusing to extend a guest deck"
+        )
+
+    pool = _guest_candidate_pool(products, cfg)
+    existing_ids = set(session.product_ids)
+    pool = [product for product in pool if str(product['id']) not in existing_ids]
+
+    seed = f"guest-more:{session.token}:{current_size}"
+    taste = compute_guest_taste(session)
+
+    if session.swipes.count() >= services_swipe.COLD_START_SWIPES:
+        ceiling = services_swipe.price_ceiling(taste, cfg)
+        batch = services_swipe._assemble_deck(
+            pool, taste, EXTEND_BATCH, None, None, ceiling,
+            cfg.price_stretch_slots, seed=seed,
+        )
+    else:
+        batch = services_swipe._cold_start_pick(pool, EXTEND_BATCH, cfg.coldstart_max_price)
+
+    ordered = services_swipe._deterministic_shuffle(batch, seed)
+
+    new_items = [
+        {'product_id': str(product['id']), 'position': current_size + index}
+        for index, product in enumerate(ordered)
+    ]
+    session.deck_items = (session.deck_items or []) + new_items
+    session.save(update_fields=['deck_items'])
+
+    return ordered
 
 
 def record_guest_swipe(session, product_id, verdict):
