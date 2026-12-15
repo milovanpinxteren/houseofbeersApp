@@ -1034,6 +1034,10 @@ export default {
     packUnavailable: 'Het samenstellen van je pakket lukt nu even niet. Probeer het straks opnieuw.',
     backToForm: 'Terug naar het formulier',
 
+    // Onder de "Stel mijn pakket samen"-knop: makkelijk terug de stapel in.
+    backToSwiping: '← Verder swipen (nog {{count}})',
+    backToSwipingMore: 'Deel nog {{count}} bieren en swipe verder',
+
     resultTitle: 'Jouw pakket',
     resultCount: {
       one: '{{count}} bier',

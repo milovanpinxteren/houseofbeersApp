@@ -1026,6 +1026,10 @@ export default {
     packUnavailable: "We can't build your pack right now. Please try again shortly.",
     backToForm: 'Back to the form',
 
+    // Under the "Build my pack" button: an easy way back into the stack.
+    backToSwiping: '← Keep swiping ({{count}} left)',
+    backToSwipingMore: 'Deal {{count}} more beers and keep swiping',
+
     resultTitle: 'Your pack',
     resultCount: {
       one: '{{count}} beer',

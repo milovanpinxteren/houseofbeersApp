@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  LayoutChangeEvent,
+  Linking,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
@@ -65,6 +73,14 @@ export default function BierhoppenScreen() {
   const { language } = useLanguage();
   const { showToast } = useToast();
   const stackRef = useRef<BierhoppenStackHandle>(null);
+
+  // Real vertical space left for the stack (web only — see the sizing
+  // comment in BierhoppenCard.tsx), measured by the wrapper View around the
+  // stack below. Undefined until that View's first layout pass.
+  const [availableHeight, setAvailableHeight] = useState<number | undefined>(undefined);
+  function handleStackWrapLayout(e: LayoutChangeEvent) {
+    setAvailableHeight(e.nativeEvent.layout.height);
+  }
 
   // Today's deck as the Ontdek entry card last saw it. Seeding state from it
   // is what makes opening the deck spinner-free; null on a cold open.
@@ -473,19 +489,22 @@ export default function BierhoppenScreen() {
         </Pressable>
       </View>
 
-      <BierhoppenCardStack
-        ref={stackRef}
-        cards={cards}
-        onVerdict={handleVerdict}
-        favoriteIds={new Set(favoriteIds.keys())}
-        busyFavoriteIds={busyFavorites}
-        onToggleFavorite={toggleFavorite}
-        onOrder={(card) => openCart(card.cart_url)}
-        onShare={(card) => {
-          if (!canShareBeer()) return;
-          shareBeer(card.title, card.product_url);
-        }}
-      />
+      <View style={styles.stackWrap} onLayout={handleStackWrapLayout}>
+        <BierhoppenCardStack
+          ref={stackRef}
+          cards={cards}
+          onVerdict={handleVerdict}
+          favoriteIds={new Set(favoriteIds.keys())}
+          busyFavoriteIds={busyFavorites}
+          onToggleFavorite={toggleFavorite}
+          onOrder={(card) => openCart(card.cart_url)}
+          onShare={(card) => {
+            if (!canShareBeer()) return;
+            shareBeer(card.title, card.product_url);
+          }}
+          availableHeight={availableHeight}
+        />
+      </View>
 
       {/* The controls live ON the card now (floating over the photo). The
           drag hint only shows before the member's very first swipe of the
@@ -499,6 +518,11 @@ const styles = StyleSheet.create({
   loadingWrap: {
     flex: 1,
     paddingTop: spacing.md,
+  },
+  // Measures the real space left for the stack (see handleStackWrapLayout
+  // above) — flex: 1 so it claims exactly the leftover column height.
+  stackWrap: {
+    flex: 1,
   },
   loadingImage: {
     marginTop: spacing.md,

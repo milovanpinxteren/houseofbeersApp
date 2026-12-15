@@ -4,6 +4,7 @@ import {
   Easing,
   GestureResponderEvent,
   Image,
+  LayoutChangeEvent,
   PanResponder,
   Platform,
   Pressable,
@@ -75,20 +76,35 @@ const BUTTON_EXIT_DURATION = 210;
  * reliably bounded and the smallest supported device was already tuned
  * against `minHeight` alone (see the comment on `styles.stack`).
  *
- * On web we instead compute an explicit height from the measured window
- * height minus a flat reserve for whatever sits above/below the stack. The
- * reserve only needs to be generous enough for the tallest realistic case —
- * the member screen's nav header + tab bar + progress row + hint line
- * (~176px) and the guest funnel's taller progress/exit-button/hint block
- * (~120px, no header/tab bar) both fit comfortably under 240px — so neither
- * screen has to tell the stack how tall its own chrome is. Clamped between
- * the same floor the native layout already relies on (300, validated
- * against the smallest supported phone) and a ceiling (680) so an
- * extra-tall desktop monitor doesn't blow the card up absurdly.
+ * We used to derive the height from a flat "chrome reserve" subtracted from
+ * the window height. On a tall, narrow mobile-web viewport that guessed low
+ * — the card ended up small and floating above a half-empty screen, photo
+ * squeezed into the top third. Both consumer screens (the guest swipe stage
+ * and the member deck screen) now wrap the stack in a `flex: 1` View that
+ * measures its OWN height via `onLayout` (i.e. the real remaining space
+ * after the header/progress row above and the hint line below) and hand it
+ * down as `availableHeight`. The stack then simply uses as much of that
+ * space as it can:
+ *
+ *   height = max(FLOOR, min(availableHeight, stackWidth * ASPECT_CAP))
+ *
+ * `stackWidth` is the stack's own measured width (falling back to the
+ * window width capped at the screen's `maxContentWidth`, 520, before the
+ * first layout pass). The aspect cap keeps a wide desktop window from
+ * stretching the card absurdly tall; on a phone-shaped viewport
+ * `availableHeight` is almost always the binding constraint, so the photo
+ * gets nearly the whole screen back. `availableHeight` is not known on the
+ * very first render (the measuring View hasn't laid out yet) — rather than
+ * flash at height 0, that one frame falls back to the old window-math
+ * (reserve + ceiling), which is close enough for an instant before the real
+ * measurement arrives.
  */
-const WEB_STACK_CHROME_RESERVE = 240;
 const WEB_STACK_MIN_HEIGHT = 300;
-const WEB_STACK_MAX_HEIGHT = 680;
+const WEB_STACK_ASPECT_CAP = 1.55;
+const WEB_STACK_MAX_CONTENT_WIDTH = 520;
+/** Pre-measurement fallback only (see above) — not used once `availableHeight` arrives. */
+const WEB_STACK_FALLBACK_CHROME_RESERVE = 240;
+const WEB_STACK_FALLBACK_MAX_HEIGHT = 680;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -468,6 +484,14 @@ interface StackProps {
    * ordered straight from the card.
    */
   hideFavorite?: boolean;
+  /**
+   * WEB ONLY. The real vertical space the host screen has left for the
+   * stack, measured by the host via `onLayout` on a `flex: 1` wrapper
+   * around this component (see the sizing comment above). Omit while that
+   * measurement is not yet available — the stack falls back to the old
+   * window-math for that one frame rather than flashing to height 0.
+   */
+  availableHeight?: number;
 }
 
 /**
@@ -478,22 +502,80 @@ interface StackProps {
 export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>(
   function BierhoppenCardStack(props, ref) {
     const { width, height } = useWindowDimensions();
-    // See WEB_STACK_* above — only web gets an explicit, viewport-derived
-    // height; native keeps relying on flex:1 + minHeight alone.
+    // The stack's own measured width (web only) — preferred over the window
+    // width because the host screen's ContentColumn already caps it at
+    // maxContentWidth on desktop. Null until the first layout pass.
+    const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+    function handleStackLayout(e: LayoutChangeEvent) {
+      if (Platform.OS !== 'web') return;
+      const w = e.nativeEvent.layout.width;
+      if (w > 0) setMeasuredWidth(w);
+    }
+    // See WEB_STACK_* above — only web gets an explicit, measured height;
+    // native keeps relying on flex:1 + minHeight alone.
     const stackSizeStyle =
       Platform.OS === 'web'
         ? {
             flex: 0 as const,
-            height: clamp(
-              height - WEB_STACK_CHROME_RESERVE,
-              WEB_STACK_MIN_HEIGHT,
-              WEB_STACK_MAX_HEIGHT
-            ),
+            height:
+              props.availableHeight != null
+                ? Math.max(
+                    WEB_STACK_MIN_HEIGHT,
+                    Math.min(
+                      props.availableHeight,
+                      (measuredWidth ?? Math.min(width, WEB_STACK_MAX_CONTENT_WIDTH)) *
+                        WEB_STACK_ASPECT_CAP
+                    )
+                  )
+                : clamp(
+                    height - WEB_STACK_FALLBACK_CHROME_RESERVE,
+                    WEB_STACK_MIN_HEIGHT,
+                    WEB_STACK_FALLBACK_MAX_HEIGHT
+                  ),
           }
         : null;
     const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
     const fade = useRef(new Animated.Value(1)).current;
     const animating = useRef(false);
+
+    // Post-commit verdict flash (item 4): a second, lingering colour wash
+    // that starts once a swipe actually commits (drag release OR a button
+    // tap) and fades out over ~700ms, independent of the exit animation —
+    // it lives on the STACK container, not the exiting card, so it stays in
+    // place while the card flies off and the next one slides up. One shared
+    // Animated.Value, reset on every commit so a rapid second swipe simply
+    // restarts the flash instead of queuing.
+    const flash = useRef(new Animated.Value(0)).current;
+    const [flashColor, setFlashColor] = useState<string>(colors.success);
+    // react-native-web has no native driver; native platforms can run this
+    // opacity-only animation on it since (unlike `pan`) nothing here is fed
+    // by PanResponder's Animated.event.
+    const FLASH_NATIVE_DRIVER = Platform.OS !== 'web';
+    function flashVerdict(verdict: SwipeVerdict) {
+      const color =
+        verdict === 'like'
+          ? colors.success
+          : verdict === 'dislike'
+          ? colors.error
+          : colors.textMuted;
+      setFlashColor(color);
+      flash.stopAnimation();
+      flash.setValue(0);
+      Animated.sequence([
+        Animated.timing(flash, {
+          toValue: 0.22,
+          duration: 80,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: FLASH_NATIVE_DRIVER,
+        }),
+        Animated.timing(flash, {
+          toValue: 0,
+          duration: 700,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: FLASH_NATIVE_DRIVER,
+        }),
+      ]).start();
+    }
 
     // Description overlay. While it is open every swipe path is blocked —
     // drags (shouldDrag), buttons and flicks (the imperative handle) alike.
@@ -523,6 +605,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
       if (!card || animating.current) return;
       animating.current = true;
       if (verdict !== 'skip') tapHaptic();
+      flashVerdict(verdict);
       Animated.parallel([
         Animated.timing(pan, {
           toValue: { x: toX, y: toY },
@@ -683,6 +766,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
       // horizontal activation offset, so plain taps reach every button.
       <View
         style={[styles.stack, styles.webNoOverscroll, stackSizeStyle]}
+        onLayout={handleStackLayout}
         {...responder.panHandlers}
       >
         {next && (
@@ -823,6 +907,15 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
             </View>
           </View>
         )}
+
+        {/* Post-commit verdict flash (item 4) — sits on the STACK, above
+            everything else, so it lingers in place while the swiped card
+            flies out and the next one slides up underneath it. Never
+            intercepts touches. */}
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.postSwipeFlash, { backgroundColor: flashColor, opacity: flash }]}
+        />
       </View>
     );
   }
@@ -975,6 +1068,10 @@ const styles = StyleSheet.create({
   },
   glowNope: {
     backgroundColor: colors.error + '26',
+  },
+  postSwipeFlash: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: borderRadius.lg,
   },
   stamp: {
     position: 'absolute',

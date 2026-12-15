@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  LayoutChangeEvent,
   Linking,
   Pressable,
   StyleSheet,
@@ -91,11 +92,35 @@ const DEAL_MORE_COUNT = 10;
 // the inline mini-signup's message agrees with the server.
 const PASSWORD_MIN_LENGTH = 8;
 
+/**
+ * Quiet brand presence on every stage past the intro (which already has the
+ * big logo) — small, centered, purely decorative. Lives OUTSIDE the
+ * measured `stackWrap` on the swiping stage, so the height measurement for
+ * the card stack already accounts for the space this takes.
+ */
+function GuestLogo() {
+  return (
+    <Image
+      source={require('../../../assets/logo.png')}
+      style={styles.smallLogo}
+      resizeMode="contain"
+    />
+  );
+}
+
 export default function GuestBierhoppenFlow() {
   const router = useRouter();
   const { register } = useAuth();
   const stackRef = useRef<BierhoppenStackHandle>(null);
   const signupPasswordRef = useRef<TextInput>(null);
+
+  // Real vertical space left for the stack on the swiping stage (web only —
+  // see the sizing comment in BierhoppenCard.tsx), measured by the wrapper
+  // View around the stack below. Undefined until that View's first layout.
+  const [availableHeight, setAvailableHeight] = useState<number | undefined>(undefined);
+  function handleStackWrapLayout(e: LayoutChangeEvent) {
+    setAvailableHeight(e.nativeEvent.layout.height);
+  }
 
   // ---- Session state (persisted to localStorage, see guestSession.ts) ----
   const [token, setToken] = useState<string | null>(() => loadGuestSession()?.token ?? null);
@@ -500,6 +525,7 @@ export default function GuestBierhoppenFlow() {
     const canExit = swipedCount >= MIN_SWIPES_FOR_PACK;
     return (
       <Screen scroll={false} maxContentWidth={520}>
+        <GuestLogo />
         <View style={styles.topRow}>
           <Text style={styles.progress}>
             {t('guest.progress', { count: remaining.length, total: cards.length })}
@@ -517,20 +543,23 @@ export default function GuestBierhoppenFlow() {
           </Text>
         </View>
 
-        <BierhoppenCardStack
-          ref={stackRef}
-          cards={remaining}
-          onVerdict={handleVerdict}
-          favoriteIds={EMPTY_SET}
-          busyFavoriteIds={EMPTY_SET}
-          onToggleFavorite={() => {}}
-          onOrder={handleCardOrder}
-          onShare={(card) => {
-            if (!canShareBeer()) return;
-            void shareBeer(card.title, card.product_url);
-          }}
-          hideFavorite
-        />
+        <View style={styles.stackWrap} onLayout={handleStackWrapLayout}>
+          <BierhoppenCardStack
+            ref={stackRef}
+            cards={remaining}
+            onVerdict={handleVerdict}
+            favoriteIds={EMPTY_SET}
+            busyFavoriteIds={EMPTY_SET}
+            onToggleFavorite={() => {}}
+            onOrder={handleCardOrder}
+            onShare={(card) => {
+              if (!canShareBeer()) return;
+              void shareBeer(card.title, card.product_url);
+            }}
+            hideFavorite
+            availableHeight={availableHeight}
+          />
+        </View>
       </Screen>
     );
   }
@@ -540,6 +569,7 @@ export default function GuestBierhoppenFlow() {
   if (stage === 'checkpoint') {
     return (
       <Screen scroll={false} maxContentWidth={520}>
+        <GuestLogo />
         <View style={styles.interstitialWrap}>
           <Text style={styles.interstitialTitle}>{t('guest.checkpointTitle')}</Text>
           <Button
@@ -563,6 +593,7 @@ export default function GuestBierhoppenFlow() {
   if (stage === 'deckEnd') {
     return (
       <Screen scroll={false} maxContentWidth={520}>
+        <GuestLogo />
         <View style={styles.interstitialWrap}>
           <Text style={styles.interstitialTitle}>
             {t('guest.deckEndTitle', { count: cards.length })}
@@ -593,6 +624,7 @@ export default function GuestBierhoppenFlow() {
     const building = stage === 'building';
     return (
       <Screen maxContentWidth={520}>
+        <GuestLogo />
         <View style={styles.formHead}>
           <Text style={styles.formTitle}>{t('guest.formTitle')}</Text>
           <Text style={styles.formBody}>{t('guest.formBody')}</Text>
@@ -704,6 +736,46 @@ export default function GuestBierhoppenFlow() {
             disabled={!budgetValid}
             style={styles.buildButton}
           />
+
+          {/* Quiet secondary way back into the deck — easy to miss the
+              stack was still mid-swipe when the visitor jumped to the form
+              (checkpoint interstitial, or the always-visible exit button). */}
+          {remaining.length > 0 ? (
+            <Pressable
+              onPress={() => setStage('swiping')}
+              disabled={building}
+              hitSlop={8}
+              style={styles.backToSwipingWrap}
+            >
+              <Text
+                style={[styles.backToSwipingText, building && styles.backToSwipingTextDisabled]}
+              >
+                {t('guest.backToSwiping', { count: remaining.length })}
+              </Text>
+            </Pressable>
+          ) : (
+            !moreCardsUnavailable && (
+              <Pressable
+                onPress={handleDealMore}
+                disabled={building || dealingMore}
+                hitSlop={8}
+                style={styles.backToSwipingWrap}
+              >
+                {dealingMore ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Text
+                    style={[
+                      styles.backToSwipingText,
+                      building && styles.backToSwipingTextDisabled,
+                    ]}
+                  >
+                    {t('guest.backToSwipingMore', { count: DEAL_MORE_COUNT })}
+                  </Text>
+                )}
+              </Pressable>
+            )
+          )}
         </Card>
       </Screen>
     );
@@ -714,6 +786,7 @@ export default function GuestBierhoppenFlow() {
   if (stage === 'result' && packResult) {
     return (
       <Screen maxContentWidth={520}>
+        <GuestLogo />
         <View style={styles.formHead}>
           <Text style={styles.formTitle}>{t('guest.resultTitle')}</Text>
           <Text style={styles.formBody}>
@@ -1181,6 +1254,15 @@ const styles = StyleSheet.create({
     height: 96,
     marginBottom: spacing.lg,
   },
+  // Small quiet brand mark above every post-intro stage (item 3) — the big
+  // `logo` above is intro-only.
+  smallLogo: {
+    width: 120,
+    height: 40,
+    alignSelf: 'center',
+    marginTop: spacing.sm,
+    marginBottom: spacing.xs,
+  },
   introTitle: {
     ...type.display,
     textAlign: 'center',
@@ -1205,6 +1287,11 @@ const styles = StyleSheet.create({
   topRow: {
     paddingTop: spacing.sm,
     paddingBottom: spacing.sm,
+  },
+  // Measures the real space left for the stack (see handleStackWrapLayout
+  // above) — flex: 1 so it claims exactly the leftover column height.
+  stackWrap: {
+    flex: 1,
   },
   progress: {
     ...type.label,
@@ -1371,6 +1458,19 @@ const styles = StyleSheet.create({
   },
   buildButton: {
     marginTop: spacing.lg,
+  },
+  backToSwipingWrap: {
+    alignItems: 'center',
+    marginTop: spacing.md,
+  },
+  backToSwipingText: {
+    fontFamily: fonts.heading,
+    fontSize: 13,
+    letterSpacing: 0.3,
+    color: colors.primary,
+  },
+  backToSwipingTextDisabled: {
+    opacity: 0.5,
   },
   resultRow: {
     marginBottom: spacing.sm,
