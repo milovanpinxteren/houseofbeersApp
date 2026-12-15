@@ -161,6 +161,15 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    # Scopes for the Bierhoppen PUBLIC guest funnel (recommendations/views_guest.py)
+    # — every endpoint there is AllowAny, so these are IP-throttled via DRF's
+    # ScopedRateThrottle rather than UserRateThrottle.
+    'DEFAULT_THROTTLE_RATES': {
+        'guest_start': '10/hour',
+        'guest_swipe': '60/min',
+        'guest_pack': '10/hour',
+        'guest_claim': '10/hour',
+    },
 }
 
 # JWT Settings

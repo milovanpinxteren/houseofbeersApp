@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views, views_swipe
+from . import views, views_swipe, views_guest
 
 urlpatterns = [
     # Recommendations
@@ -31,4 +31,10 @@ urlpatterns = [
     path('swipe/liked/', views_swipe.SwipeLikedView.as_view(), name='swipe-liked'),
     path('swipe/liked/cart/', views_swipe.SwipeLikedCartView.as_view(), name='swipe-liked-cart'),
     path('swipe/liked/<str:product_id>/', views_swipe.SwipeLikedDetailView.as_view(), name='swipe-liked-detail'),
+
+    # Bierhoppen public guest funnel (anonymous — no auth, except claim).
+    path('guest/start/', views_guest.GuestStartView.as_view(), name='guest-start'),
+    path('guest/swipe/', views_guest.GuestSwipeView.as_view(), name='guest-swipe'),
+    path('guest/pack/', views_guest.GuestPackView.as_view(), name='guest-pack'),
+    path('guest/claim/', views_guest.GuestClaimView.as_view(), name='guest-claim'),
 ]

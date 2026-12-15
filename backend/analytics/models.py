@@ -45,6 +45,9 @@ class UsageEvent(models.Model):
         ('pickup_rsvp_cancel', 'Cancel Pickup RSVP'),
         ('bierhoppen_swipe', 'Bierhoppen Swipe'),
         ('bierhoppen_deck_completed', 'Bierhoppen Deck Completed'),
+        ('bierhoppen_guest_start', 'Bierhoppen Guest Start'),
+        ('bierhoppen_guest_pack', 'Bierhoppen Guest Pack'),
+        ('bierhoppen_guest_claim', 'Bierhoppen Guest Claim'),
     ]
 
     user = models.ForeignKey(

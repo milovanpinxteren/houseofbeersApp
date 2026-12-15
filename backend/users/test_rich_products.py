@@ -79,9 +79,9 @@ def _service():
 
 FROZEN_KEYS = {
     'id', 'title', 'vendor', 'product_type', 'style', 'tags', 'price',
-    'variant_id', 'image_url', 'handle', 'product_url', 'created_at', 'abv',
-    'untappd_rating', 'untappd_checkins', 'untappd_url', 'country', 'volume',
-    'description', 'inventory',
+    'variant_id', 'image_url', 'image_urls', 'handle', 'product_url',
+    'created_at', 'abv', 'untappd_rating', 'untappd_checkins', 'untappd_url',
+    'country', 'volume', 'description', 'inventory',
 }
 
 
@@ -103,6 +103,7 @@ class RichProductParsingTests(TestCase):
         self.assertEqual(parsed['price'], '5.00')
         self.assertEqual(parsed['variant_id'], '1001')
         self.assertEqual(parsed['image_url'], 'https://cdn.shopify.com/img.jpg')
+        self.assertEqual(parsed['image_urls'], ['https://cdn.shopify.com/img.jpg'])
         self.assertEqual(parsed['handle'], 'test-beer')
         self.assertEqual(parsed['product_url'], 'https://houseofbeers.nl/products/test-beer')
         self.assertEqual(parsed['created_at'], '2026-01-01T00:00:00Z')
@@ -190,6 +191,34 @@ class RichProductParsingTests(TestCase):
         node = _product_node(featuredImage=None)
         parsed = ShopifyService._parse_rich_product(node)
         self.assertEqual(parsed['image_url'], '')
+        self.assertEqual(parsed['image_urls'], [])
+
+    def test_image_urls_featured_first_then_others_deduped_and_capped(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(images={'edges': [
+            {'node': {'url': 'https://cdn.shopify.com/img.jpg'}},  # dup of featured
+            {'node': {'url': 'https://cdn.shopify.com/img2.jpg'}},
+            {'node': {'url': 'https://cdn.shopify.com/img3.jpg'}},
+            {'node': {'url': 'https://cdn.shopify.com/img4.jpg'}},
+            {'node': {'url': 'https://cdn.shopify.com/img5.jpg'}},
+            {'node': {'url': 'https://cdn.shopify.com/img6.jpg'}},  # beyond the cap of 5
+        ]})
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['image_urls'], [
+            'https://cdn.shopify.com/img.jpg',
+            'https://cdn.shopify.com/img2.jpg',
+            'https://cdn.shopify.com/img3.jpg',
+            'https://cdn.shopify.com/img4.jpg',
+            'https://cdn.shopify.com/img5.jpg',
+        ])
+
+    def test_image_urls_without_images_connection_falls_back_to_featured_only(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node()  # no `images` override
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['image_urls'], ['https://cdn.shopify.com/img.jpg'])
 
     def test_vendor_uses_merk_metafield_over_shopify_vendor(self):
         """vendor is usually the shop itself; custom.merk is the real brewery."""

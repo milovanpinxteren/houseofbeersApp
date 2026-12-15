@@ -227,6 +227,25 @@ class RecommendationService:
 
         return self._make_request('POST', '/sixpack/', json=payload)
 
+    def get_guest_pack(self, *, count: int, budget: float, feedback: dict = None) -> dict:
+        """
+        Build a pack for the PUBLIC guest funnel — no email/username identity
+        at all (anonymous visitor, no account). Frozen contract B:
+        `{guest: true, count, budget, feedback}` -> `{profile_type: 'guest',
+        slots: [...], pack_value, budget, within_budget}` or a 422
+        `{'error': 'not_enough_beers'}` (raised here as RecommendationAPIError
+        with status_code=422; the view maps that to its own 400).
+        """
+        payload = {
+            'guest': True,
+            'count': int(count),
+            'budget': float(budget),
+        }
+        if feedback:
+            payload['feedback'] = feedback
+
+        return self._make_request('POST', '/sixpack/', json=payload)
+
     def get_task_status(self, task_id: str, timeout: int = None) -> dict:
         """Poll for async task status."""
         kwargs = {}

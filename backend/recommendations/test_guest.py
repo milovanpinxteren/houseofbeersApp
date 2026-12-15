@@ -1,0 +1,474 @@
+"""
+Tests for the Bierhoppen PUBLIC guest funnel (recommendations/views_guest.py).
+
+Same idioms as test_swipe.py: the rich product cache is primed directly
+(never a live Shopify call) and the recommender HTTP call is always mocked.
+"""
+
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from recommendations.models_guest import GuestSession, GuestSwipe
+from recommendations.models_swipe import BeerSwipe, SwipeSettings, UserTasteProfile
+from recommendations.services import RecommendationAPIError, RecommendationService
+from recommendations.services_guest import MIN_SWIPES_FOR_PACK
+from recommendations.test_swipe import make_product, prime_cache
+
+User = get_user_model()
+
+
+@override_settings(CACHES={'default': {
+    'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}})
+class GuestTestBase(TestCase):
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.products = [make_product(i) for i in range(40)]
+        prime_cache(self.products)
+
+    def tearDown(self):
+        cache.clear()
+
+    def _make_session(self, product_ids=None, claimed_by=None):
+        """Create a GuestSession directly (bypassing /guest/start/) so swipe
+        and pack tests don't depend on deck composition."""
+        product_ids = product_ids or [str(1000 + i) for i in range(20)]
+        deck_items = [
+            {'product_id': pid, 'position': i} for i, pid in enumerate(product_ids)
+        ]
+        return GuestSession.objects.create(
+            token='test-token-' + ('claimed' if claimed_by else 'open'),
+            deck_items=deck_items,
+            claimed_by=claimed_by,
+            claimed_at=timezone.now() if claimed_by else None,
+        )
+
+    def _seed_swipes(self, session, count=10, verdict=BeerSwipe.VERDICT_LIKE):
+        GuestSwipe.objects.bulk_create([
+            GuestSwipe(session=session, product_id=f"g{i}", verdict=verdict)
+            for i in range(count)
+        ])
+
+
+class GuestStartTests(GuestTestBase):
+
+    def test_start_mints_session_and_filtered_deck(self):
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body['token'])
+        cfg = SwipeSettings.load()
+        self.assertEqual(body['deck_size'], cfg.guest_deck_size)
+        self.assertEqual(len(body['cards']), cfg.guest_deck_size)
+
+        session = GuestSession.objects.get(token=body['token'])
+        self.assertEqual(len(session.deck_items), cfg.guest_deck_size)
+        self.assertIsNone(session.claimed_by)
+
+    def test_card_shape_has_no_cart_url_or_favorite(self):
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        card = response.json()['cards'][0]
+        for key in ('product_id', 'variant_id', 'title', 'vendor', 'style', 'abv',
+                    'untappd_rating', 'price', 'image_url', 'image_urls',
+                    'product_url', 'cart_url', 'is_favorite'):
+            self.assertIn(key, card)
+        self.assertIsNone(card['cart_url'])
+        self.assertFalse(card['is_favorite'])
+
+    def test_image_less_product_excluded_from_guest_deck(self):
+        products = [make_product(i) for i in range(5)]
+        products[0]['image_url'] = ''
+        prime_cache(products)
+        cfg = SwipeSettings.load()
+        cfg.guest_deck_size = 5
+        cfg.save()
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        ids = {card['product_id'] for card in response.json()['cards']}
+        self.assertNotIn('1000', ids)
+
+    def test_merch_tag_excluded_from_guest_deck(self):
+        """Excluded tags (e.g. app-only) are kept out, same as the member deck."""
+        products = [make_product(i) for i in range(5)]
+        products[0]['tags'] = ['app-only']
+        prime_cache(products)
+        cfg = SwipeSettings.load()
+        cfg.guest_deck_size = 5
+        cfg.save()
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        ids = {card['product_id'] for card in response.json()['cards']}
+        self.assertNotIn('1000', ids)
+
+    def test_guest_disabled_returns_disabled_without_persisting(self):
+        cfg = SwipeSettings.load()
+        cfg.guest_enabled = False
+        cfg.save()
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'enabled': False})
+        self.assertFalse(GuestSession.objects.exists())
+
+    def test_member_feature_disabled_does_not_affect_guest_funnel(self):
+        """`enabled` (member kill switch) and `guest_enabled` are independent."""
+        cfg = SwipeSettings.load()
+        cfg.enabled = False
+        cfg.save()
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        self.assertTrue(response.json().get('token'))
+
+    def test_empty_catalog_returns_disabled_and_persists_nothing(self):
+        cache.clear()
+        with patch('users.services.shopify.ShopifyService') as MockService:
+            MockService.return_value.get_active_products_rich.return_value = []
+            response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        self.assertEqual(response.json(), {'enabled': False})
+        self.assertFalse(GuestSession.objects.exists())
+
+    def test_campaign_code_is_stored(self):
+        response = self.client.post(
+            '/api/recommendations/guest/start/', {'campaign': 'insta-promo'}, format='json'
+        )
+        token = response.json()['token']
+        session = GuestSession.objects.get(token=token)
+        self.assertEqual(session.campaign_code, 'insta-promo')
+
+    def test_analytics_event_fired_with_no_user(self):
+        from analytics.models import UsageEvent
+
+        self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        event = UsageEvent.objects.get(event_type='bierhoppen_guest_start')
+        self.assertIsNone(event.user)
+
+
+class GuestSwipeTests(GuestTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.session = self._make_session()
+        self.deck_ids = self.session.product_ids
+
+    def test_swipe_records_and_decrements_remaining(self):
+        response = self.client.post('/api/recommendations/guest/swipe/', {
+            'token': self.session.token, 'product_id': self.deck_ids[0], 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body['recorded'])
+        self.assertEqual(body['remaining'], len(self.deck_ids) - 1)
+        self.assertFalse(body['completed'])
+
+        swipe = GuestSwipe.objects.get(session=self.session, product_id=self.deck_ids[0])
+        self.assertEqual(swipe.verdict, 'like')
+        product = next(p for p in self.products if str(p['id']) == self.deck_ids[0])
+        self.assertEqual(swipe.title, product['title'])
+        self.assertEqual(swipe.price, Decimal('4.50'))
+
+    def test_reswipe_updates_without_duplicate_row(self):
+        for verdict in ('like', 'dislike', 'dislike'):
+            self.client.post('/api/recommendations/guest/swipe/', {
+                'token': self.session.token, 'product_id': self.deck_ids[0], 'verdict': verdict,
+            }, format='json')
+        self.assertEqual(GuestSwipe.objects.filter(session=self.session).count(), 1)
+        self.assertEqual(
+            GuestSwipe.objects.get(session=self.session, product_id=self.deck_ids[0]).verdict,
+            'dislike',
+        )
+
+    def test_product_outside_deck_is_rejected(self):
+        outsider = next(
+            str(p['id']) for p in self.products if str(p['id']) not in self.deck_ids
+        )
+        response = self.client.post('/api/recommendations/guest/swipe/', {
+            'token': self.session.token, 'product_id': outsider, 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('error', response.json())
+        self.assertFalse(GuestSwipe.objects.exists())
+
+    def test_bad_verdict_rejected(self):
+        response = self.client.post('/api/recommendations/guest/swipe/', {
+            'token': self.session.token, 'product_id': self.deck_ids[0], 'verdict': 'love',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_unknown_token_rejected(self):
+        response = self.client.post('/api/recommendations/guest/swipe/', {
+            'token': 'does-not-exist', 'product_id': self.deck_ids[0], 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('error', response.json())
+
+    def test_claimed_session_rejects_further_swipes(self):
+        user = User.objects.create_user(email='claimer@example.com', password='pw12345!',
+                                         username='claimer@example.com')
+        self.session.claimed_by = user
+        self.session.claimed_at = timezone.now()
+        self.session.save()
+
+        response = self.client.post('/api/recommendations/guest/swipe/', {
+            'token': self.session.token, 'product_id': self.deck_ids[0], 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'session_claimed')
+
+    def test_guest_disabled_short_circuits_swipe(self):
+        cfg = SwipeSettings.load()
+        cfg.guest_enabled = False
+        cfg.save()
+        response = self.client.post('/api/recommendations/guest/swipe/', {
+            'token': self.session.token, 'product_id': self.deck_ids[0], 'verdict': 'like',
+        }, format='json')
+        self.assertEqual(response.json(), {'enabled': False})
+
+    def test_completion_flag_on_last_card(self):
+        for index, product_id in enumerate(self.deck_ids):
+            response = self.client.post('/api/recommendations/guest/swipe/', {
+                'token': self.session.token, 'product_id': product_id, 'verdict': 'skip',
+            }, format='json')
+            expected = index == len(self.deck_ids) - 1
+            self.assertEqual(response.json()['completed'], expected)
+
+
+class GuestPackTests(GuestTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.session = self._make_session()
+
+    def _mock_pack_response(self):
+        return {
+            'profile_type': 'guest',
+            'slots': [
+                {
+                    'position': 1, 'role': 'core', 'locked': False,
+                    'beer': {
+                        'shopify_id': '1000', 'variant_id': '9000', 'title': 'Beer 0',
+                        'vendor': 'Brouwerij 0', 'style': 'IPA', 'price': '4.50',
+                        'image_url': 'https://cdn/beer-0.jpg', 'untappd_rating': 4.0,
+                        'abv': 6.5,
+                    },
+                    'reasons': [],
+                },
+                {
+                    'position': 2, 'role': 'core', 'locked': False,
+                    'beer': {
+                        'shopify_id': '1001', 'variant_id': '9001', 'title': 'Beer 1',
+                        'vendor': 'Brouwerij 1', 'style': 'Stout', 'price': '5.00',
+                        'image_url': 'https://cdn/beer-1.jpg', 'untappd_rating': 4.2,
+                        'abv': 7.0,
+                    },
+                    'reasons': [],
+                },
+            ],
+            'pack_value': 9.5,
+            'budget': 20,
+            'within_budget': True,
+        }
+
+    def test_not_enough_swipes_rejected(self):
+        self._seed_swipes(self.session, count=MIN_SWIPES_FOR_PACK - 1)
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': self.session.token, 'count': 2, 'budget': 20,
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'not_enough_swipes')
+
+    def test_count_out_of_bounds_rejected(self):
+        self._seed_swipes(self.session)
+        for count in (0, 11):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': count, 'budget': 20,
+            }, format='json')
+            self.assertEqual(response.status_code, 400, count)
+
+    def test_budget_out_of_bounds_rejected(self):
+        self._seed_swipes(self.session)
+        for budget in (4, 251):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 3, 'budget': budget,
+            }, format='json')
+            self.assertEqual(response.status_code, 400, budget)
+
+    def test_unknown_token_rejected(self):
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': 'nope', 'count': 3, 'budget': 20,
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_successful_pack_maps_recommender_response_and_cart_url(self):
+        self._seed_swipes(self.session)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()) as mocked:
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(len(body['beers']), 2)
+        self.assertEqual(body['beers'][0]['product_id'], '1000')
+        self.assertEqual(body['beers'][0]['variant_id'], '9000')
+        self.assertEqual(body['beers'][0]['title'], 'Beer 0')
+        self.assertEqual(body['pack_value'], 9.5)
+        self.assertTrue(body['within_budget'])
+        self.assertEqual(body['budget'], 20)
+
+        self.assertTrue(body['cart_url'].startswith('https://houseofbeers.nl/cart/'))
+        self.assertIn('9000:1', body['cart_url'])
+        self.assertIn('9001:1', body['cart_url'])
+        self.assertTrue(body['cart_url'].endswith('attributes[source]=web-bierhoppen'))
+
+        # Feedback payload was built from this session's swipes and attached
+        kwargs = mocked.call_args.kwargs
+        self.assertEqual(kwargs['count'], 2)
+        self.assertEqual(kwargs['budget'], 20.0)
+        self.assertEqual(len(kwargs['feedback']['liked_ids']), MIN_SWIPES_FOR_PACK)
+
+    def test_not_enough_beers_maps_to_400(self):
+        self._seed_swipes(self.session)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          side_effect=RecommendationAPIError('no beers', status_code=422)):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'not_enough_beers')
+
+    def test_transport_failure_maps_to_503(self):
+        self._seed_swipes(self.session)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          side_effect=RecommendationAPIError('timeout')):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()['error'], 'recommender_unavailable')
+
+    def test_guest_disabled_short_circuits_pack(self):
+        cfg = SwipeSettings.load()
+        cfg.guest_enabled = False
+        cfg.save()
+        self._seed_swipes(self.session)
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': self.session.token, 'count': 2, 'budget': 20,
+        }, format='json')
+        self.assertEqual(response.json(), {'enabled': False})
+
+
+class GuestClaimTests(GuestTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user(
+            email='newmember@example.com', password='pw12345!',
+            username='newmember@example.com',
+        )
+        self.client.force_authenticate(self.user)
+        self.session = self._make_session()
+
+    def _add_guest_swipe(self, session, product_id, verdict='like'):
+        product = next(p for p in self.products if str(p['id']) == product_id)
+        return GuestSwipe.objects.create(
+            session=session, product_id=product_id, verdict=verdict,
+            title=product['title'], style=product['style'],
+            variant_id=product['variant_id'], price=Decimal(product['price']),
+        )
+
+    def test_claim_copies_swipes_and_stamps_session(self):
+        self._add_guest_swipe(self.session, self.session.product_ids[0], 'like')
+        self._add_guest_swipe(self.session, self.session.product_ids[1], 'dislike')
+
+        response = self.client.post('/api/recommendations/guest/claim/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body['claimed'])
+        self.assertEqual(body['swipes_imported'], 2)
+
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.claimed_by, self.user)
+        self.assertIsNotNone(self.session.claimed_at)
+
+        self.assertEqual(BeerSwipe.objects.filter(user=self.user).count(), 2)
+        self.assertEqual(
+            BeerSwipe.objects.get(
+                user=self.user, product_id=self.session.product_ids[0]
+            ).verdict, 'like',
+        )
+        # Taste profile was recomputed
+        self.assertTrue(UserTasteProfile.objects.filter(user=self.user).exists())
+
+    def test_member_owned_product_is_not_overwritten(self):
+        pid = self.session.product_ids[0]
+        BeerSwipe.objects.create(
+            user=self.user, product_id=pid, verdict=BeerSwipe.VERDICT_DISLIKE,
+            deck_date=timezone.localdate(),
+        )
+        self._add_guest_swipe(self.session, pid, 'like')
+
+        response = self.client.post('/api/recommendations/guest/claim/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.json()['swipes_imported'], 0)
+        self.assertEqual(
+            BeerSwipe.objects.get(user=self.user, product_id=pid).verdict,
+            'dislike',  # the member's own row wins
+        )
+
+    def test_idempotent_reclaim_by_same_user(self):
+        self._add_guest_swipe(self.session, self.session.product_ids[0], 'like')
+        first = self.client.post('/api/recommendations/guest/claim/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(first.json()['swipes_imported'], 1)
+
+        second = self.client.post('/api/recommendations/guest/claim/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json(), {'claimed': True, 'swipes_imported': 0})
+
+    def test_claimed_by_another_user_is_409(self):
+        other = User.objects.create_user(email='other@example.com', password='pw12345!',
+                                         username='other@example.com')
+        self.session.claimed_by = other
+        self.session.claimed_at = timezone.now()
+        self.session.save()
+
+        response = self.client.post('/api/recommendations/guest/claim/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertEqual(response.status_code, 409)
+
+    def test_unknown_token_is_404(self):
+        response = self.client.post('/api/recommendations/guest/claim/', {
+            'token': 'does-not-exist',
+        }, format='json')
+        self.assertEqual(response.status_code, 404)
+
+    def test_requires_authentication(self):
+        anonymous = APIClient()
+        response = anonymous.post('/api/recommendations/guest/claim/', {
+            'token': self.session.token,
+        }, format='json')
+        self.assertIn(response.status_code, (401, 403))
+
+
+class GuestThrottleConfigTests(TestCase):
+
+    def test_scopes_are_configured(self):
+        rates = settings.REST_FRAMEWORK.get('DEFAULT_THROTTLE_RATES', {})
+        for scope in ('guest_start', 'guest_swipe', 'guest_pack', 'guest_claim'):
+            self.assertIn(scope, rates)

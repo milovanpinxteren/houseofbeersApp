@@ -67,6 +67,16 @@ class SwipeSettings(models.Model):
         default=1,
         help_text="Cards per deck allowed ABOVE a member's price comfort (0 = never)",
     )
+    guest_enabled = models.BooleanField(
+        default=True,
+        help_text="Kill switch for the PUBLIC (anonymous) Bierhoppen funnel, "
+                  "independent from 'enabled' above (which gates the member feature)",
+    )
+    guest_deck_size = models.PositiveSmallIntegerField(
+        default=20,
+        validators=[MinValueValidator(1)],
+        help_text="How many cards an anonymous guest's one-time deck has",
+    )
 
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -1,0 +1,305 @@
+"""
+Bierhoppen public guest funnel API — anonymous swipe deck, a recommended
+pack within a euro budget, and claiming a session's swipes on signup.
+
+Every response is a JSON 200 with a body (the mobile apiFetch always calls
+response.json(), so a 204/empty body would throw there) — except
+`guest/claim/`, which uses real REST status codes (404/409) since it is an
+authenticated, idempotent action rather than a public read/write.
+"""
+
+import logging
+
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+from analytics.tracker import track
+
+from .models_guest import GuestSession
+from .models_swipe import SwipeSettings
+from .services import RecommendationAPIError, RecommendationService
+from .services_guest import (
+    MIN_SWIPES_FOR_PACK,
+    claim_guest_session,
+    guest_feedback_payload,
+    record_guest_swipe,
+    start_guest_session,
+)
+from .services_swipe import VALID_VERDICTS, CatalogUnavailable, recompute_taste_profile
+# Same storefront base as the member swipe feature / favorites / app-shop.
+from .views import SHOP_BASE_URL
+from .views_swipe import _card
+
+logger = logging.getLogger(__name__)
+
+# attributes[source] tags the resulting Shopify order as originating from the
+# PUBLIC web funnel — distinct from the in-app member funnel's
+# 'app-bierhoppen' so the two can be told apart in Shopify order attribution.
+GUEST_CART_SOURCE = 'web-bierhoppen'
+
+MIN_PACK_COUNT, MAX_PACK_COUNT = 1, 10
+MIN_PACK_BUDGET, MAX_PACK_BUDGET = 5, 250
+
+
+def _guest_card(product) -> dict:
+    """The swipe card for a guest: same shape as the member card, but guests
+    order via the pack (not per-card), so no cart link and never a favorite."""
+    card = _card(product, favorite_variants=set())
+    card['cart_url'] = None
+    card['is_favorite'] = False
+    return card
+
+
+class GuestStartThrottle(ScopedRateThrottle):
+    scope = 'guest_start'
+
+
+class GuestSwipeThrottle(ScopedRateThrottle):
+    scope = 'guest_swipe'
+
+
+class GuestPackThrottle(ScopedRateThrottle):
+    scope = 'guest_pack'
+
+
+class GuestClaimThrottle(ScopedRateThrottle):
+    scope = 'guest_claim'
+
+
+class GuestStartView(APIView):
+    """Mint one anonymous guest session with a fresh one-time deck."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [GuestStartThrottle]
+
+    def post(self, request):
+        cfg = SwipeSettings.load()
+        if not cfg.guest_enabled:
+            return Response({'enabled': False})
+
+        campaign_code = str(request.data.get('campaign') or '').strip()[:64]
+
+        try:
+            session, products = start_guest_session(cfg, campaign_code)
+        except CatalogUnavailable:
+            # Catalog cache is cold/empty — same quiet response as the kill
+            # switch; nothing is persisted, so the next request tries again.
+            return Response({'enabled': False})
+
+        cards = [_guest_card(product) for product in products]
+
+        track('bierhoppen_guest_start', user=None,
+              campaign=campaign_code or None, deck_size=len(cards))
+
+        return Response({
+            'token': session.token,
+            'deck_size': len(cards),
+            'cards': cards,
+        })
+
+
+class GuestSwipeView(APIView):
+    """Record one verdict for a card in a guest session's deck."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [GuestSwipeThrottle]
+
+    def post(self, request):
+        cfg = SwipeSettings.load()
+        if not cfg.guest_enabled:
+            return Response({'enabled': False})
+
+        token = str(request.data.get('token') or '').strip()
+        product_id = str(request.data.get('product_id') or '').strip()
+        verdict = str(request.data.get('verdict') or '').strip().lower()
+
+        if not token:
+            return Response(
+                {'error': 'token is required'}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if not product_id:
+            return Response(
+                {'error': 'product_id is required'}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if verdict not in VALID_VERDICTS:
+            return Response(
+                {'error': f"verdict must be one of {sorted(VALID_VERDICTS)}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        session = GuestSession.objects.filter(token=token).first()
+        if session is None:
+            return Response(
+                {'error': 'unknown_token'}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if session.claimed_by_id:
+            return Response(
+                {'error': 'session_claimed'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            remaining, completed = record_guest_swipe(session, product_id, verdict)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response({
+            'recorded': True,
+            'remaining': remaining,
+            'completed': completed,
+        })
+
+
+class GuestPackView(APIView):
+    """Recommend a pack of 1-10 beers within a euro budget via the recommender."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [GuestPackThrottle]
+
+    def post(self, request):
+        cfg = SwipeSettings.load()
+        if not cfg.guest_enabled:
+            return Response({'enabled': False})
+
+        token = str(request.data.get('token') or '').strip()
+        if not token:
+            return Response(
+                {'error': 'token is required'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        session = GuestSession.objects.filter(token=token).first()
+        if session is None:
+            return Response(
+                {'error': 'unknown_token'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            count = int(request.data.get('count'))
+        except (TypeError, ValueError):
+            return Response(
+                {'error': f'count must be an integer between {MIN_PACK_COUNT} and {MAX_PACK_COUNT}'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not (MIN_PACK_COUNT <= count <= MAX_PACK_COUNT):
+            return Response(
+                {'error': f'count must be between {MIN_PACK_COUNT} and {MAX_PACK_COUNT}'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            budget = float(request.data.get('budget'))
+        except (TypeError, ValueError):
+            return Response(
+                {'error': f'budget must be a number between {MIN_PACK_BUDGET} and {MAX_PACK_BUDGET}'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not (MIN_PACK_BUDGET <= budget <= MAX_PACK_BUDGET):
+            return Response(
+                {'error': f'budget must be between {MIN_PACK_BUDGET} and {MAX_PACK_BUDGET}'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if session.swipes.count() < MIN_SWIPES_FOR_PACK:
+            return Response(
+                {'error': 'not_enough_swipes'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        feedback = guest_feedback_payload(session)
+        service = RecommendationService()
+        try:
+            result = service.get_guest_pack(count=count, budget=budget, feedback=feedback)
+        except RecommendationAPIError as exc:
+            if exc.status_code == 422:
+                return Response(
+                    {'error': 'not_enough_beers'}, status=status.HTTP_400_BAD_REQUEST
+                )
+            logger.error(f"Guest pack recommender call failed: {exc}")
+            return Response(
+                {'error': 'recommender_unavailable'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except Exception as exc:  # pragma: no cover - defensive, transport failure
+            logger.error(f"Unexpected guest pack error: {exc}")
+            return Response(
+                {'error': 'recommender_unavailable'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        beers = []
+        variant_ids = []
+        for slot in result.get('slots') or []:
+            beer = slot.get('beer') or {}
+            variant_id = str(beer.get('variant_id') or '')
+            beers.append({
+                'product_id': str(beer.get('shopify_id') or ''),
+                'variant_id': variant_id,
+                'title': beer.get('title') or '',
+                'vendor': beer.get('vendor') or '',
+                'style': beer.get('style') or '',
+                'price': beer.get('price'),
+                'image_url': beer.get('image_url') or '',
+                'untappd_rating': beer.get('untappd_rating'),
+                'abv': beer.get('abv'),
+            })
+            if variant_id:
+                variant_ids.append(variant_id)
+
+        cart_url = None
+        if variant_ids:
+            cart_path = ','.join(f"{variant_id}:1" for variant_id in variant_ids)
+            cart_url = f"{SHOP_BASE_URL}/cart/{cart_path}?attributes[source]={GUEST_CART_SOURCE}"
+
+        track('bierhoppen_guest_pack', user=None, count=count, budget=budget,
+              within_budget=result.get('within_budget'))
+
+        return Response({
+            'beers': beers,
+            'pack_value': result.get('pack_value'),
+            'within_budget': result.get('within_budget'),
+            'budget': budget,
+            'cart_url': cart_url,
+        })
+
+
+class GuestClaimView(APIView):
+    """Claim a guest session's swipes into the signed-up member's account."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [GuestClaimThrottle]
+
+    def post(self, request):
+        token = str(request.data.get('token') or '').strip()
+        if not token:
+            return Response(
+                {'error': 'token is required'}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        session = GuestSession.objects.filter(token=token).first()
+        if session is None:
+            return Response(
+                {'error': 'unknown_token'}, status=status.HTTP_404_NOT_FOUND
+            )
+
+        if session.claimed_by_id == request.user.id:
+            # Idempotent re-claim by the same user: nothing new to import.
+            return Response({'claimed': True, 'swipes_imported': 0})
+
+        if session.claimed_by_id:
+            return Response(
+                {'error': 'already_claimed'}, status=status.HTTP_409_CONFLICT
+            )
+
+        with transaction.atomic():
+            imported = claim_guest_session(request.user, session)
+            session.claimed_by = request.user
+            session.claimed_at = timezone.now()
+            session.save(update_fields=['claimed_by', 'claimed_at'])
+
+        recompute_taste_profile(request.user)
+        track('bierhoppen_guest_claim', user=request.user, swipes_imported=imported)
+
+        return Response({'claimed': True, 'swipes_imported': imported})

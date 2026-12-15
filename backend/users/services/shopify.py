@@ -1544,6 +1544,22 @@ class ShopifyService:
         image = node.get('featuredImage') or {}
         handle = node.get('handle') or ''
 
+        # Guest Bierhoppen funnel (2026-12-15): up to 5 images, featured
+        # image first (so `image_url` == `image_urls[0]` always), then the
+        # product's other images deduped in Shopify's returned order. Most
+        # products only have the one featured image; this is additive and
+        # every existing consumer reads `image_url` unchanged.
+        image_urls = []
+        featured_url = image.get('url') or ''
+        if featured_url:
+            image_urls.append(featured_url)
+        for img_edge in (node.get('images') or {}).get('edges') or []:
+            img_url = (img_edge.get('node') or {}).get('url')
+            if img_url and img_url not in image_urls:
+                image_urls.append(img_url)
+            if len(image_urls) >= 5:
+                break
+
         # Plain-text description, stripped and capped — this feed is a swipe
         # card, not a product page; 300 chars keeps payload size sane across
         # the whole catalog. Strip a leading generated "Productdetails:"
@@ -1582,6 +1598,7 @@ class ShopifyService:
             'price': variant.get('price'),
             'variant_id': str(variant.get('legacyResourceId') or ''),
             'image_url': image.get('url') or '',
+            'image_urls': image_urls,
             'handle': handle,
             'product_url': f"{SHOP_BASE_URL}/products/{handle}",
             'created_at': node.get('createdAt') or '',
@@ -1645,6 +1662,9 @@ class ShopifyService:
                         createdAt
                         description
                         featuredImage { url }
+                        images(first: 5) {
+                            edges { node { url } }
+                        }
                         variants(first: 10) {
                             edges {
                                 node {

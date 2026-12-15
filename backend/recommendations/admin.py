@@ -1,6 +1,7 @@
 from django.contrib import admin
 from .models import (UntappdProfile, Favorite, SwipeSettings, BeerSwipe,
-                     SwipeEvent, SwipeDeck, UserTasteProfile)
+                     SwipeEvent, SwipeDeck, UserTasteProfile,
+                     GuestSession, GuestSwipe)
 
 
 @admin.register(UntappdProfile)
@@ -24,7 +25,8 @@ class FavoriteAdmin(admin.ModelAdmin):
 class SwipeSettingsAdmin(admin.ModelAdmin):
     """Single settings row for Bierhoppen."""
     list_display = ['__str__', 'enabled', 'deck_size', 'dislike_cooldown_days',
-                    'skip_cooldown_days', 'updated_at']
+                    'skip_cooldown_days', 'guest_enabled', 'guest_deck_size',
+                    'updated_at']
     readonly_fields = ['updated_at']
 
     fieldsets = (
@@ -40,6 +42,11 @@ class SwipeSettingsAdmin(admin.ModelAdmin):
         ('Uitsluitingen', {
             'fields': ('excluded_tags', 'excluded_product_types'),
             'description': 'Comma-separated, case-insensitive.'
+        }),
+        ('Gastfunnel', {
+            'fields': ('guest_enabled', 'guest_deck_size'),
+            'description': 'Publieke swipe-funnel voor anonieme bezoekers — eigen '
+                           'kill switch, onafhankelijk van "enabled" hierboven.'
         }),
         ('Meta', {'fields': ('updated_at',), 'classes': ('collapse',)}),
     )
@@ -122,6 +129,50 @@ class UserTasteProfileAdmin(admin.ModelAdmin):
                     'computed_at']
     search_fields = ['user__email']
     ordering = ['-computed_at']
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+
+# --- Bierhoppen public guest funnel ----------------------------------------
+
+@admin.register(GuestSession)
+class GuestSessionAdmin(admin.ModelAdmin):
+    """Anonymous swipe sessions. No PII — only the opaque token. Read-only."""
+    list_display = ['token', 'campaign_code', 'card_count', 'claimed_by',
+                    'claimed_at', 'created_at']
+    list_filter = ['created_at']
+    search_fields = ['token', 'campaign_code', 'claimed_by__email']
+    ordering = ['-created_at']
+
+    def card_count(self, obj):
+        return len(obj.deck_items or [])
+    card_count.short_description = 'Kaarten'
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+
+@admin.register(GuestSwipe)
+class GuestSwipeAdmin(admin.ModelAdmin):
+    """Latest verdict per (session, product). Read-only."""
+    list_display = ['session', 'product_id', 'title', 'verdict', 'style',
+                    'updated_at']
+    list_filter = ['verdict']
+    search_fields = ['session__token', 'product_id', 'title']
+    ordering = ['-updated_at']
 
     def has_add_permission(self, request):
         return False

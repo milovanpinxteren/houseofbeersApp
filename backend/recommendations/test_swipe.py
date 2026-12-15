@@ -145,9 +145,12 @@ class DeckGenerationTests(SwipeTestBase):
         card = self.client.get('/api/recommendations/swipe/deck/').json()['cards'][0]
         for key in ('product_id', 'variant_id', 'title', 'vendor', 'style', 'abv',
                     'untappd_rating', 'untappd_checkins', 'price', 'image_url',
-                    'description', 'product_url', 'country', 'volume',
+                    'image_urls', 'description', 'product_url', 'country', 'volume',
                     'cart_url', 'is_favorite'):
             self.assertIn(key, card)
+        # The fixture has no 'image_urls' key, so the card falls back to a
+        # one-item list built from image_url.
+        self.assertEqual(card['image_urls'], [card['image_url']])
         # Per-beer link is the ADDITIVE /cart/add form, never a replacing
         # /cart/<variant>:<qty> permalink (PO decision 2026-12-14).
         self.assertTrue(card['cart_url'].startswith('https://houseofbeers.nl/cart/add?id='))

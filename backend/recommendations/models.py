@@ -89,3 +89,7 @@ class SixpackCheckout(models.Model):
 # Bierhoppen (daily beer swipe) models live in their own module to keep this
 # file readable; same idiom as loyalty/models.py with models_campaigns.
 from .models_swipe import *  # noqa: E402,F401,F403
+
+# Bierhoppen public guest funnel — own module, own tables (see models_guest.py
+# docstring for why guest swipes never touch BeerSwipe directly).
+from .models_guest import *  # noqa: E402,F401,F403

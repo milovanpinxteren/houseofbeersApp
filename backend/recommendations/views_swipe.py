@@ -78,6 +78,9 @@ def _card(product, favorite_variants) -> dict:
         'untappd_checkins': product.get('untappd_checkins'),
         'price': product.get('price'),
         'image_url': product.get('image_url') or '',
+        'image_urls': product.get('image_urls') or (
+            [product.get('image_url')] if product.get('image_url') else []
+        ),
         'description': product.get('description') or '',
         'product_url': product.get('product_url') or '',
         'country': product.get('country'),
@@ -101,6 +104,7 @@ def _card_from_swipe(swipe, favorite_variants) -> dict:
         'untappd_checkins': None,
         'price': str(swipe.price) if swipe.price is not None else None,
         'image_url': swipe.image_url,
+        'image_urls': [swipe.image_url] if swipe.image_url else [],
         'description': '',
         'product_url': swipe.product_url,
         'country': None,

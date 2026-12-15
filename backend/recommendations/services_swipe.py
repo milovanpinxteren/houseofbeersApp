@@ -559,13 +559,18 @@ def _assemble_deck(pool, taste, deck_size, user, date, ceiling: Decimal,
     return _enforce_stretch_cap(picked, scored, ceiling, stretch_slots)
 
 
-def _order_deck(cards, user, date) -> list:
+def _deterministic_shuffle(cards, seed: str) -> list:
     """
-    Deterministic shuffle (stable per user+day, but doesn't look sorted by
-    score), then one best-effort pass pulling adjacent same-style cards apart.
+    Deterministic shuffle for the given seed (stable per seed, but doesn't
+    look sorted by score), then one best-effort pass pulling adjacent
+    same-style cards apart.
+
+    Shared by `_order_deck` (member decks, seeded on user+date) and the
+    guest funnel's deck (seeded on the anonymous session token — see
+    `services_guest.py`).
     """
     cards = list(cards)
-    random.Random(f"{user.id}:{date.isoformat()}").shuffle(cards)
+    random.Random(seed).shuffle(cards)
 
     for i in range(1, len(cards)):
         if _norm(product_style(cards[i])) != _norm(product_style(cards[i - 1])):
@@ -580,6 +585,11 @@ def _order_deck(cards, user, date) -> list:
             cards[i], cards[j] = cards[j], cards[i]
             break
     return cards
+
+
+def _order_deck(cards, user, date) -> list:
+    """Deterministic shuffle seeded on this member's user id + deck date."""
+    return _deterministic_shuffle(cards, f"{user.id}:{date.isoformat()}")
 
 
 def get_or_create_deck(user, date=None) -> SwipeDeck:
