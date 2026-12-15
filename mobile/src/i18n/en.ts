@@ -1004,6 +1004,16 @@ export default {
     startFailed: "That didn't work. Please try again.",
     progress: '{{count}} of {{total}} left',
 
+    // Always-visible "stop swiping" button + checkpoint/deck-end choices.
+    exitButton: 'Build my pack ({{count}})',
+    exitHintDisabled: 'Swipe at least 5 to build a pack',
+    exitHintEnabled: 'The more you swipe, the better your pack.',
+    goToFormButton: 'Build my pack',
+    checkpointTitle: "You've swiped 15 — enough for a great pack.",
+    checkpointContinueButton: 'Keep swiping a bit more',
+    deckEndTitle: "That's all {{count}} cards!",
+    deckEndMoreButton: 'Deal {{count}} more beers',
+
     formTitle: 'Build your pack',
     formBody: 'How many beers do you want, and what should it cost?',
     countLabel: 'Number of beers',
@@ -1048,5 +1058,15 @@ export default {
     signupSuccessTitle: 'Your taste profile is saved',
     signupSuccessBody: 'A fresh stack is waiting for you tomorrow.',
     signupOpenApp: 'Open the app',
+
+    // "Your taste profile" card on the result screen — purely derived from
+    // this session's swipes, client-side.
+    tasteTitle: 'Your taste profile',
+    tasteStyleChip: '{{style}} · {{count}}x',
+    tasteAbvLine: 'Usually {{range}}',
+    tastePriceLine: 'Around {{price}} per bottle',
+    tasteDislikeLine: 'Not keen on: {{styles}}',
+    tasteClosing: 'Show this in our store in Uden — we can help you from there.',
+    tasteSearchLink: 'Find similar beers in the webshop',
   },
 };

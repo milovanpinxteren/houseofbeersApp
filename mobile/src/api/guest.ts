@@ -86,6 +86,25 @@ export interface GuestClaimResult {
   swipes_imported: number;
 }
 
+/** `enabled: true` result of `more/` — new cards only, appended client-side. */
+export interface GuestMoreCardsResult {
+  enabled: true;
+  cards: SwipeCard[];
+  deck_size: number;
+}
+
+export type GuestMoreCardsResponse = GuestMoreCardsResult | GuestDeckDisabled;
+
+/** Narrowing helper, same idiom as `isGuestDeckEnabled`. */
+export function isGuestMoreCardsEnabled(
+  response: GuestMoreCardsResponse
+): response is GuestMoreCardsResult {
+  return response.enabled === true;
+}
+
+/** `error` codes the `more/` endpoint can return in a 400 body. */
+export type GuestMoreCardsErrorCode = 'deck_limit' | 'unknown_token' | 'session_claimed';
+
 /**
  * Start (or restart) a guest session. `campaign` is an optional attribution
  * tag for a future flyer/QR link; omit it for the plain `/bierhoppen` entry.
@@ -145,4 +164,33 @@ export async function claimGuestSession(token: string): Promise<GuestClaimResult
     method: 'POST',
     body: JSON.stringify({ token }),
   });
+}
+
+/**
+ * Deal another batch of cards onto an exhausted (or nearly-exhausted) deck.
+ * Resolves `enabled: false` on the kill switch; throws `ApiError` with
+ * `body.error` set to a `GuestMoreCardsErrorCode` on 400 (deck at its 60-card
+ * cap, or an unknown/claimed token).
+ */
+export async function dealMoreCards(token: string): Promise<GuestMoreCardsResponse> {
+  return apiFetch<GuestMoreCardsResponse>('/recommendations/guest/more/', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
+}
+
+/**
+ * Fire-and-forget analytics ping for "visitor tapped the order button".
+ * Best-effort by design: swallows every failure (including a 404 if this
+ * endpoint hasn't deployed yet) rather than ever surfacing to the visitor.
+ */
+export async function markCartOpened(token: string): Promise<void> {
+  try {
+    await apiFetch('/recommendations/guest/cart-open/', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  } catch (err) {
+    console.log('[Guest] cart-open ping failed (ignored):', err);
+  }
 }

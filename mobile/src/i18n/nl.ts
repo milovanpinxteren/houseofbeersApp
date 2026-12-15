@@ -1011,6 +1011,16 @@ export default {
     startFailed: 'Starten lukte niet. Probeer het nog eens.',
     progress: 'Nog {{count}} van {{total}}',
 
+    // Altijd-zichtbare "stop met swipen"-knop + checkpoint/einde-stapel keuzes.
+    exitButton: 'Maak mijn pakket ({{count}})',
+    exitHintDisabled: 'Swipe er minstens 5 om een pakket te maken',
+    exitHintEnabled: 'Hoe meer je swipet, hoe beter je pakket.',
+    goToFormButton: 'Maak mijn pakket',
+    checkpointTitle: 'Je hebt er 15 gehad — genoeg voor een goed pakket.',
+    checkpointContinueButton: 'Nog even doorswipen',
+    deckEndTitle: 'Alle {{count}} kaarten gehad!',
+    deckEndMoreButton: 'Deel nog {{count}} bieren',
+
     formTitle: 'Stel je pakket samen',
     formBody: 'Hoeveel bieren wil je, en wat mag het kosten?',
     countLabel: 'Aantal bieren',
@@ -1057,5 +1067,15 @@ export default {
     signupSuccessTitle: 'Je smaakprofiel is bewaard',
     signupSuccessBody: 'Morgen staat er een nieuw stapeltje voor je klaar.',
     signupOpenApp: 'Open de app',
+
+    // "Jouw smaakprofiel"-kaart op het resultaatscherm — puur client-side
+    // afgeleid uit de swipes van deze sessie.
+    tasteTitle: 'Jouw smaakprofiel',
+    tasteStyleChip: '{{style}} · {{count}}x',
+    tasteAbvLine: 'Meestal {{range}}',
+    tastePriceLine: 'Rond {{price}} per fles',
+    tasteDislikeLine: 'Liever niet: {{styles}}',
+    tasteClosing: 'Laat dit zien in onze winkel in Uden — dan helpen we je verder.',
+    tasteSearchLink: 'Zoek vergelijkbare bieren in de webshop',
   },
 };

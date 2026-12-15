@@ -16,10 +16,18 @@ const STORAGE_KEY = 'bierhoppen_guest';
 
 export interface GuestSessionState {
   token: string;
-  /** The full original deck, in deck order — never mutated after `start`. */
+  /** The full original deck, in deck order — grows when `more/` deals extra
+   * cards onto an exhausted deck. */
   cards: SwipeCard[];
   /** product_id → verdict, for every card already swiped this session. */
   verdicts: Record<string, SwipeVerdict>;
+  /** True once the 15-swipe checkpoint interstitial has been shown this
+   * session, so a reload never re-shows it. */
+  checkpointSeen?: boolean;
+  /** Set while the visitor is on (or has reached) the pack form, so a reload
+   * lands back there instead of resuming mid-deck or re-showing the
+   * deck-exhausted choice. */
+  stageHint?: 'form';
 }
 
 function hasLocalStorage(): boolean {
@@ -40,6 +48,8 @@ export function loadGuestSession(): GuestSessionState | null {
       token: parsed.token,
       cards: parsed.cards,
       verdicts: parsed.verdicts && typeof parsed.verdicts === 'object' ? parsed.verdicts : {},
+      checkpointSeen: parsed.checkpointSeen === true,
+      stageHint: parsed.stageHint === 'form' ? 'form' : undefined,
     };
   } catch {
     // Corrupt JSON from an older shape — treat as "no session" rather than

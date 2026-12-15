@@ -25,11 +25,14 @@ import { useAuth } from '../../context/AuthContext';
 import {
   buildGuestPack,
   claimGuestSession,
+  dealMoreCards,
   GuestPackBeer,
   GuestPackErrorCode,
   GuestPackLockedBeer,
   GuestPackResult,
   isGuestDeckEnabled,
+  isGuestMoreCardsEnabled,
+  markCartOpened,
   recordGuestSwipe,
   startGuestSession,
 } from '../../api/guest';
@@ -53,7 +56,15 @@ import { IMAGE_WIDTH, shopifyImage } from '../../utils/shopifyImage';
  * mid-swipe never costs the visitor their progress.
  */
 
-type Stage = 'intro' | 'unavailable' | 'swiping' | 'form' | 'building' | 'result';
+type Stage =
+  | 'intro'
+  | 'unavailable'
+  | 'swiping'
+  | 'checkpoint'
+  | 'deckEnd'
+  | 'form'
+  | 'building'
+  | 'result';
 
 /** Which result-stage edit (if any) is currently in flight. Drives both the
  * shared disabled/dimmed state and which row shows its own spinner. */
@@ -70,6 +81,9 @@ const MIN_BUDGET = 5;
 const MAX_BUDGET = 250;
 const BUDGET_CHIPS = [15, 25, 50];
 const LIKED_RECAP_MAX = 8;
+const MIN_SWIPES_FOR_PACK = 5;
+const CHECKPOINT_AT = 15;
+const DEAL_MORE_COUNT = 10;
 
 // Mirrors the backend rule (same constant as app/(auth)/register.tsx), so
 // the inline mini-signup's message agrees with the server.
@@ -90,29 +104,59 @@ export default function GuestBierhoppenFlow() {
   const [stage, setStage] = useState<Stage>(() => {
     const stored = loadGuestSession();
     if (!stored) return 'intro';
-    return remainingGuestCards(stored).length > 0 ? 'swiping' : 'form';
+    if (stored.cards.length === 0) return 'form';
+    if (stored.stageHint === 'form') return 'form';
+    // No stageHint: resume mid-deck if anything is left, otherwise land on
+    // the deck-exhausted choice rather than auto-jumping to the form.
+    return remainingGuestCards(stored).length > 0 ? 'swiping' : 'deckEnd';
   });
   const [starting, setStarting] = useState(false);
   const [startFailed, setStartFailed] = useState(false);
+
+  // One-time-per-session flag for the 15-swipe checkpoint interstitial,
+  // persisted so a reload never re-shows it.
+  const [checkpointSeen, setCheckpointSeen] = useState<boolean>(
+    () => loadGuestSession()?.checkpointSeen ?? false
+  );
+
+  // "Deal more cards" (deck-exhausted choice) state.
+  const [dealingMore, setDealingMore] = useState(false);
+  const [moreCardsUnavailable, setMoreCardsUnavailable] = useState(false);
 
   const remaining = useMemo(
     () => cards.filter((card) => !(card.product_id in verdicts)),
     [cards, verdicts]
   );
+  const swipedCount = cards.length - remaining.length;
 
   // Keep localStorage in step with every swipe, so a reload resumes exactly
-  // where the visitor left off.
+  // where the visitor left off. `stageHint` is only set while the visitor is
+  // on the pack form itself — see the Stage comment above.
   useEffect(() => {
     if (!token) return;
-    saveGuestSession({ token, cards, verdicts });
-  }, [token, cards, verdicts]);
+    saveGuestSession({
+      token,
+      cards,
+      verdicts,
+      checkpointSeen,
+      stageHint: stage === 'form' ? 'form' : undefined,
+    });
+  }, [token, cards, verdicts, checkpointSeen, stage]);
 
-  // Deck finished -> move on to the pack form automatically.
+  // Deck finished -> pause on the deck-exhausted choice instead of
+  // auto-jumping to the form; first time swiped count hits the checkpoint
+  // (with cards still remaining) -> pause on the checkpoint interstitial.
   useEffect(() => {
-    if (stage === 'swiping' && cards.length > 0 && remaining.length === 0) {
-      setStage('form');
+    if (stage !== 'swiping' || cards.length === 0) return;
+    if (remaining.length === 0) {
+      setStage('deckEnd');
+      return;
     }
-  }, [stage, cards.length, remaining.length]);
+    if (!checkpointSeen && swipedCount >= CHECKPOINT_AT) {
+      setCheckpointSeen(true);
+      setStage('checkpoint');
+    }
+  }, [stage, cards.length, remaining.length, checkpointSeen, swipedCount]);
 
   // ---- Pack form state ----
   const [packCount, setPackCount] = useState(DEFAULT_COUNT);
@@ -126,6 +170,11 @@ export default function GuestBierhoppenFlow() {
     () => cards.filter((card) => verdicts[card.product_id] === 'like'),
     [cards, verdicts]
   );
+
+  // "Jouw smaakprofiel" card on the result stage — purely client-side from
+  // this session's cards + verdicts, no extra request. Null (render nothing)
+  // when the visitor liked nothing at all.
+  const tasteSummary = useMemo(() => computeTasteSummary(cards, verdicts), [cards, verdicts]);
 
   // ---- Result-stage pack editor (swap / remove / re-spin) ----------------
   // Session-lifetime accumulator: every beer the visitor has swapped,
@@ -164,6 +213,8 @@ export default function GuestBierhoppenFlow() {
       setToken(deck.token);
       setCards(deck.cards);
       setVerdicts({});
+      setCheckpointSeen(false);
+      setMoreCardsUnavailable(false);
       setStage(deck.cards.length > 0 ? 'swiping' : 'form');
     } catch (err) {
       console.log('[BierhoppenGuest] Start error:', err);
@@ -180,6 +231,36 @@ export default function GuestBierhoppenFlow() {
       // session, not a points-bearing action, so there is nothing to roll
       // back and no toast to show on a (rare) double failure.
       void postSwipeWithRetry(token, card.product_id, verdict);
+    }
+  }
+
+  /** Always-visible "exit the deck early" button during swiping. */
+  function handleExitToForm() {
+    if (swipedCount < MIN_SWIPES_FOR_PACK) return;
+    setStage('form');
+  }
+
+  /** Deck-exhausted choice: deal another batch instead of building yet. */
+  async function handleDealMore() {
+    if (!token || dealingMore) return;
+    setDealingMore(true);
+    try {
+      const response = await dealMoreCards(token);
+      if (!isGuestMoreCardsEnabled(response)) {
+        setStage('unavailable');
+        return;
+      }
+      if (response.cards.length > 0) {
+        setCards((prev) => [...prev, ...response.cards]);
+      }
+      setStage('swiping');
+    } catch (err) {
+      // deck_limit or any other failure: quiet fallback — the deck-end
+      // screen simply stops offering more cards, no error banner.
+      console.log('[BierhoppenGuest] Deal more cards failed:', err);
+      setMoreCardsUnavailable(true);
+    } finally {
+      setDealingMore(false);
     }
   }
 
@@ -288,6 +369,9 @@ export default function GuestBierhoppenFlow() {
     Linking.openURL(packResult.cart_url).catch((err) =>
       console.log('[BierhoppenGuest] Open cart error:', err)
     );
+    // Best-effort analytics ping, fire-and-forget — never delay or block
+    // the cart open.
+    if (token) void markCartOpened(token);
     // Deliberately do NOT clear the guest session here: someone who orders
     // their pack and THEN signs up (the inline form below) must still get
     // their swipes claimed. The session is only cleared by a successful
@@ -342,6 +426,13 @@ export default function GuestBierhoppenFlow() {
     }
   }
 
+  function handleTasteSearch(query: string) {
+    const url = `https://houseofbeers.nl/search?q=${encodeURIComponent(query)}`;
+    Linking.openURL(url).catch((err) =>
+      console.log('[BierhoppenGuest] Open taste search error:', err)
+    );
+  }
+
   function goToLogin() {
     router.push('/(auth)/login' as any);
   }
@@ -389,11 +480,23 @@ export default function GuestBierhoppenFlow() {
   // ---- Swiping ----------------------------------------------------------
 
   if (stage === 'swiping') {
+    const canExit = swipedCount >= MIN_SWIPES_FOR_PACK;
     return (
       <Screen scroll={false} maxContentWidth={520}>
         <View style={styles.topRow}>
           <Text style={styles.progress}>
             {t('guest.progress', { count: remaining.length, total: cards.length })}
+          </Text>
+          <Button
+            label={t('guest.exitButton', { count: swipedCount })}
+            variant="secondary"
+            size="sm"
+            onPress={handleExitToForm}
+            disabled={!canExit}
+            style={styles.exitButton}
+          />
+          <Text style={styles.exitHint}>
+            {canExit ? t('guest.exitHintEnabled') : t('guest.exitHintDisabled')}
           </Text>
         </View>
 
@@ -408,6 +511,58 @@ export default function GuestBierhoppenFlow() {
           onShare={() => {}}
           hideActions
         />
+      </Screen>
+    );
+  }
+
+  // ---- Checkpoint (15 swipes) interstitial ---------------------------------
+
+  if (stage === 'checkpoint') {
+    return (
+      <Screen scroll={false} maxContentWidth={520}>
+        <View style={styles.interstitialWrap}>
+          <Text style={styles.interstitialTitle}>{t('guest.checkpointTitle')}</Text>
+          <Button
+            label={t('guest.goToFormButton')}
+            onPress={() => setStage('form')}
+            style={styles.interstitialButton}
+          />
+          <Button
+            label={t('guest.checkpointContinueButton')}
+            variant="secondary"
+            onPress={() => setStage('swiping')}
+            style={styles.interstitialButton}
+          />
+        </View>
+      </Screen>
+    );
+  }
+
+  // ---- Deck exhausted choice ------------------------------------------------
+
+  if (stage === 'deckEnd') {
+    return (
+      <Screen scroll={false} maxContentWidth={520}>
+        <View style={styles.interstitialWrap}>
+          <Text style={styles.interstitialTitle}>
+            {t('guest.deckEndTitle', { count: cards.length })}
+          </Text>
+          <Button
+            label={t('guest.goToFormButton')}
+            onPress={() => setStage('form')}
+            disabled={dealingMore}
+            style={styles.interstitialButton}
+          />
+          {!moreCardsUnavailable && (
+            <Button
+              label={t('guest.deckEndMoreButton', { count: DEAL_MORE_COUNT })}
+              variant="secondary"
+              onPress={handleDealMore}
+              loading={dealingMore}
+              style={styles.interstitialButton}
+            />
+          )}
+        </View>
       </Screen>
     );
   }
@@ -673,6 +828,54 @@ export default function GuestBierhoppenFlow() {
           style={styles.orderButton}
         />
 
+        {tasteSummary && (
+          <Card style={styles.tasteCard}>
+            <Text style={styles.tasteTitle}>{t('guest.tasteTitle')}</Text>
+
+            {tasteSummary.topStyles.length > 0 && (
+              <View style={styles.tasteChipRow}>
+                {tasteSummary.topStyles.map(({ style, count }) => (
+                  <View key={style} style={styles.tasteChip}>
+                    <Text style={styles.tasteChipText}>
+                      {t('guest.tasteStyleChip', { style, count })}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {tasteSummary.abvRange && (
+              <Text style={styles.tasteLine}>
+                {t('guest.tasteAbvLine', { range: formatAbvRange(tasteSummary.abvRange) })}
+              </Text>
+            )}
+
+            {tasteSummary.medianPrice != null && (
+              <Text style={styles.tasteLine}>
+                {t('guest.tastePriceLine', { price: formatEuro(tasteSummary.medianPrice) })}
+              </Text>
+            )}
+
+            {tasteSummary.dislikedStyles.length > 0 && (
+              <Text style={styles.tasteMutedLine}>
+                {t('guest.tasteDislikeLine', { styles: tasteSummary.dislikedStyles.join(', ') })}
+              </Text>
+            )}
+
+            <Text style={styles.tasteClosing}>{t('guest.tasteClosing')}</Text>
+
+            {tasteSummary.topStyles.length > 0 && (
+              <Pressable
+                onPress={() => handleTasteSearch(tasteSummary.topStyles[0].style)}
+                hitSlop={8}
+                style={styles.tasteSearchLinkWrap}
+              >
+                <Text style={styles.tasteSearchLinkText}>{t('guest.tasteSearchLink')}</Text>
+              </Pressable>
+            )}
+          </Card>
+        )}
+
         <Card variant="accent" style={styles.nudgeCard}>
           {signupSuccess ? (
             <View style={styles.successWrap}>
@@ -817,6 +1020,104 @@ function formatRating(value: number | string | null | undefined): string {
   return value != null && isFinite(num) ? num.toFixed(2) : '—';
 }
 
+/** "Jouw smaakprofiel" card contents — see `computeTasteSummary` below. */
+interface TasteSummary {
+  /** Like-count per style, top 3, highest first. Empty when no liked card
+   * carries a style. */
+  topStyles: { style: string; count: number }[];
+  /** Min–max of liked ABVs (or the 25th–75th percentile "comfort zone" once
+   * there are at least 4 data points). Null with no ABV data. */
+  abvRange: { min: number; max: number } | null;
+  /** Median price of liked beers. Null with no price data. */
+  medianPrice: number | null;
+  /** Styles with 2+ dislikes, most-disliked first. */
+  dislikedStyles: string[];
+}
+
+/**
+ * Purely client-side read of this session's `cards`/`verdicts` — no request.
+ * Returns null when the visitor liked nothing (the card then renders
+ * nothing at all).
+ */
+function computeTasteSummary(
+  cards: SwipeCard[],
+  verdicts: Record<string, SwipeVerdict>
+): TasteSummary | null {
+  const liked = cards.filter((card) => verdicts[card.product_id] === 'like');
+  if (liked.length === 0) return null;
+  const disliked = cards.filter((card) => verdicts[card.product_id] === 'dislike');
+
+  const topStyles = Array.from(countByStyle(liked).entries())
+    .map(([style, count]) => ({ style, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 3);
+
+  const abvValues = liked
+    .map((card) => card.abv)
+    .filter((v): v is number => typeof v === 'number' && isFinite(v))
+    .sort((a, b) => a - b);
+  const abvRange = abvValues.length > 0 ? percentileRange(abvValues) : null;
+
+  const priceValues = liked
+    .map((card) => (card.price != null ? Number(card.price) : NaN))
+    .filter((v) => isFinite(v))
+    .sort((a, b) => a - b);
+  const medianPrice = priceValues.length > 0 ? median(priceValues) : null;
+
+  const dislikedStyles = Array.from(countByStyle(disliked).entries())
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .map(([style]) => style);
+
+  return { topStyles, abvRange, medianPrice, dislikedStyles };
+}
+
+/** style -> like/dislike count, ignoring cards with no style set. */
+function countByStyle(cards: SwipeCard[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  cards.forEach((card) => {
+    const style = card.style?.trim();
+    if (!style) return;
+    counts.set(style, (counts.get(style) ?? 0) + 1);
+  });
+  return counts;
+}
+
+/** `sorted` ascending. 4+ points -> 25th-75th percentile "comfort zone",
+ * fewer -> plain min-max (not enough data for a meaningful percentile). */
+function percentileRange(sorted: number[]): { min: number; max: number } {
+  if (sorted.length < 4) {
+    return { min: sorted[0], max: sorted[sorted.length - 1] };
+  }
+  return { min: percentile(sorted, 0.25), max: percentile(sorted, 0.75) };
+}
+
+/** Linear-interpolation percentile; `sorted` must already be ascending. */
+function percentile(sorted: number[], p: number): number {
+  const idx = p * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+/** `sorted` must already be ascending. */
+function median(sorted: number[]): number {
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** "6–9%" (or "7%" when min and max round to the same value). */
+function formatAbvRange(range: { min: number; max: number }): string {
+  const fmt = (v: number) => {
+    const rounded = Math.round(v * 10) / 10;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  };
+  const min = fmt(range.min);
+  const max = fmt(range.max);
+  return min === max ? `${min}%` : `${min}–${max}%`;
+}
+
 /**
  * Claim is idempotent server-side, so one silent retry costs nothing — same
  * idiom as `postSwipeWithRetry` above. AuthContext's own
@@ -888,6 +1189,31 @@ const styles = StyleSheet.create({
   progress: {
     ...type.label,
     textAlign: 'center',
+  },
+  exitButton: {
+    alignSelf: 'center',
+    marginTop: spacing.sm,
+  },
+  exitHint: {
+    ...type.caption,
+    textAlign: 'center',
+    marginTop: spacing.xs,
+  },
+  interstitialWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+  },
+  interstitialTitle: {
+    ...type.title,
+    textAlign: 'center',
+    marginBottom: spacing.xl,
+    maxWidth: 320,
+  },
+  interstitialButton: {
+    width: '100%',
+    marginBottom: spacing.sm,
   },
   formHead: {
     alignItems: 'center',
@@ -1143,6 +1469,64 @@ const styles = StyleSheet.create({
   },
   orderButton: {
     marginBottom: spacing.lg,
+  },
+  tasteCard: {
+    marginBottom: spacing.lg,
+  },
+  tasteTitle: {
+    fontFamily: fonts.heading,
+    fontSize: 15,
+    letterSpacing: 0.3,
+    color: colors.text,
+    marginBottom: spacing.sm,
+  },
+  tasteChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  tasteChip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: borderRadius.pill,
+    backgroundColor: colors.primary + '22',
+  },
+  tasteChipText: {
+    fontFamily: fonts.heading,
+    fontSize: 12,
+    letterSpacing: 0.3,
+    color: colors.primary,
+  },
+  tasteLine: {
+    fontFamily: fonts.serif,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.text,
+    marginBottom: spacing.xs,
+  },
+  tasteMutedLine: {
+    fontFamily: fonts.serif,
+    fontSize: 13,
+    lineHeight: 19,
+    color: colors.textMuted,
+    marginBottom: spacing.xs,
+  },
+  tasteClosing: {
+    fontFamily: fonts.serif,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.textMuted,
+    marginTop: spacing.xs,
+  },
+  tasteSearchLinkWrap: {
+    marginTop: spacing.sm,
+  },
+  tasteSearchLinkText: {
+    fontFamily: fonts.heading,
+    fontSize: 12,
+    letterSpacing: 0.3,
+    color: colors.primary,
   },
   nudgeCard: {
     marginBottom: spacing.xl,
