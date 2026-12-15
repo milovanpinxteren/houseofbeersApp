@@ -63,6 +63,38 @@ const EXIT_DURATION_MAX = 320;
 const BUTTON_EXIT_DURATION = 210;
 
 /**
+ * WEB ONLY height override for the card stack. The base layout (below) gives
+ * the stack `flex: 1` plus a `minHeight` floor so it fills whatever vertical
+ * space the surrounding chrome (nav header, tab bar, the guest funnel's own
+ * progress/exit row) leaves — that is exactly the bug on a short desktop
+ * browser window: the floor only stops the card shrinking too far, nothing
+ * stops it GROWING to fill nearly the whole window when the chrome above it
+ * is short, which pushes the card's own bottom-anchored verdict-button row
+ * toward (or past) the fold with no scroll affordance to reach it. Native
+ * keeps the original pure-flex sizing untouched — RN's own layout there is
+ * reliably bounded and the smallest supported device was already tuned
+ * against `minHeight` alone (see the comment on `styles.stack`).
+ *
+ * On web we instead compute an explicit height from the measured window
+ * height minus a flat reserve for whatever sits above/below the stack. The
+ * reserve only needs to be generous enough for the tallest realistic case —
+ * the member screen's nav header + tab bar + progress row + hint line
+ * (~176px) and the guest funnel's taller progress/exit-button/hint block
+ * (~120px, no header/tab bar) both fit comfortably under 240px — so neither
+ * screen has to tell the stack how tall its own chrome is. Clamped between
+ * the same floor the native layout already relies on (300, validated
+ * against the smallest supported phone) and a ceiling (680) so an
+ * extra-tall desktop monitor doesn't blow the card up absurdly.
+ */
+const WEB_STACK_CHROME_RESERVE = 240;
+const WEB_STACK_MIN_HEIGHT = 300;
+const WEB_STACK_MAX_HEIGHT = 680;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
  * Tap-to-cycle photo zones: a tap right of this fraction of the card's
  * width advances to the next image, left of it goes back — the Tinder/IG
  * Stories split (right side bigger, since "next" is the common gesture).
@@ -145,6 +177,12 @@ interface CardActionProps {
   onShare: () => void;
   /** False when the beer has no cart permalink — the button is then hidden. */
   canOrder?: boolean;
+  /**
+   * Hides just the favorite icon from the rail — share/order stay put. Used
+   * for the guest funnel, which has no favorites list for an anonymous
+   * visitor but still offers share + order.
+   */
+  hideFavorite?: boolean;
 }
 
 /**
@@ -370,13 +408,15 @@ export function BierhoppenCard({
           up top and the swipe controls down below, over the photo. */}
       {actions && (
         <View style={styles.rail} pointerEvents="box-none">
-          <IconAction
-            icon={actions.isFavorite ? 'heart' : 'heart-outline'}
-            label={t(actions.isFavorite ? 'swipe.unfavorite' : 'swipe.favorite')}
-            onPress={actions.onToggleFavorite}
-            disabled={actions.favoriteBusy}
-            tint={actions.isFavorite ? colors.secondary : undefined}
-          />
+          {!actions.hideFavorite && (
+            <IconAction
+              icon={actions.isFavorite ? 'heart' : 'heart-outline'}
+              label={t(actions.isFavorite ? 'swipe.unfavorite' : 'swipe.favorite')}
+              onPress={actions.onToggleFavorite}
+              disabled={actions.favoriteBusy}
+              tint={actions.isFavorite ? colors.secondary : undefined}
+            />
+          )}
           {canShareBeer() && (
             <IconAction
               icon="share-social-outline"
@@ -414,12 +454,20 @@ interface StackProps {
   onOrder: (card: SwipeCard) => void;
   onShare: (card: SwipeCard) => void;
   /**
-   * Hides the favorite/share/order action rail entirely (the guest funnel
-   * has no favorites, nothing to share to, and no cart link on its cards).
-   * The three callbacks above stay required props — they are simply never
-   * invoked — so this is additive and the member screen is unaffected.
+   * Hides the favorite/share/order action rail entirely. Kept for backward
+   * compatibility — the guest funnel now uses `hideFavorite` below instead,
+   * since it DOES have share + order (see `hideFavorite`). The callbacks
+   * stay required props either way; this is purely additive and the member
+   * screen (which never sets either flag) is unaffected.
    */
   hideActions?: boolean;
+  /**
+   * Hides just the favorite button from the rail while keeping share/order
+   * live — the guest funnel's shape: no favorites list for an anonymous
+   * visitor, but a beer can still be shared and (when `cart_url` is set)
+   * ordered straight from the card.
+   */
+  hideFavorite?: boolean;
 }
 
 /**
@@ -429,7 +477,20 @@ interface StackProps {
  */
 export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>(
   function BierhoppenCardStack(props, ref) {
-    const { width } = useWindowDimensions();
+    const { width, height } = useWindowDimensions();
+    // See WEB_STACK_* above — only web gets an explicit, viewport-derived
+    // height; native keeps relying on flex:1 + minHeight alone.
+    const stackSizeStyle =
+      Platform.OS === 'web'
+        ? {
+            flex: 0 as const,
+            height: clamp(
+              height - WEB_STACK_CHROME_RESERVE,
+              WEB_STACK_MIN_HEIGHT,
+              WEB_STACK_MAX_HEIGHT
+            ),
+          }
+        : null;
     const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
     const fade = useRef(new Animated.Value(1)).current;
     const animating = useRef(false);
@@ -620,7 +681,10 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
       // and the ⓘ float over the photo, and a drag that starts on one of
       // them must still move the card. Capture only engages past the
       // horizontal activation offset, so plain taps reach every button.
-      <View style={[styles.stack, styles.webNoOverscroll]} {...responder.panHandlers}>
+      <View
+        style={[styles.stack, styles.webNoOverscroll, stackSizeStyle]}
+        {...responder.panHandlers}
+      >
         {next && (
           <Animated.View
             style={[
@@ -663,6 +727,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
                     onOrder: () => props.onOrder(top),
                     onShare: () => props.onShare(top),
                     canOrder: !!top.cart_url,
+                    hideFavorite: props.hideFavorite,
                   }
             }
           />

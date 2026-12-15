@@ -17,7 +17,9 @@ import { Button, Card, EmptyState, Screen, SectionHeader } from '../ui';
 import {
   BierhoppenCardStack,
   BierhoppenStackHandle,
+  canShareBeer,
   priceLabel,
+  shareBeer,
 } from '../BierhoppenCard';
 import { SwipeCard, SwipeVerdict } from '../../api/swipe';
 import { ApiError } from '../../api/client';
@@ -232,6 +234,21 @@ export default function GuestBierhoppenFlow() {
       // back and no toast to show on a (rare) double failure.
       void postSwipeWithRetry(token, card.product_id, verdict);
     }
+  }
+
+  /**
+   * Order button on a swipe card itself (distinct from the pack's own
+   * `handleOrder` below) — guest cards now carry a real additive cart link
+   * (`cart_url`), same idiom as every other cart open in this flow: best
+   * effort, nothing to roll back on failure. A null `cart_url` (older
+   * cached session, or a product that left the catalog) is a no-op; the
+   * rail already disables/hides the button in that case via `canOrder`.
+   */
+  function handleCardOrder(card: SwipeCard) {
+    if (!card.cart_url) return;
+    Linking.openURL(card.cart_url).catch((err) =>
+      console.log('[BierhoppenGuest] Open card cart error:', err)
+    );
   }
 
   /** Always-visible "exit the deck early" button during swiping. */
@@ -507,9 +524,12 @@ export default function GuestBierhoppenFlow() {
           favoriteIds={EMPTY_SET}
           busyFavoriteIds={EMPTY_SET}
           onToggleFavorite={() => {}}
-          onOrder={() => {}}
-          onShare={() => {}}
-          hideActions
+          onOrder={handleCardOrder}
+          onShare={(card) => {
+            if (!canShareBeer()) return;
+            void shareBeer(card.title, card.product_url);
+          }}
+          hideFavorite
         />
       </Screen>
     );

@@ -15,7 +15,14 @@ export interface GuestDeck {
   enabled: true;
   token: string;
   deck_size: number;
-  /** Guest cards: `cart_url` is always null, `is_favorite` always false. */
+  /**
+   * Guest cards: `is_favorite` always false (guests have no favorites).
+   * `cart_url` is a real additive cart link (`…/cart/add?…source=web-
+   * bierhoppen`) when the backend can resolve one, but may still be null —
+   * an older cached session, or a product that left the catalog — so every
+   * caller must guard for it (the action rail's `canOrder: !!cart_url`
+   * already does).
+   */
   cards: SwipeCard[];
 }
 
