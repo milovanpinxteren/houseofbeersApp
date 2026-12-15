@@ -368,6 +368,127 @@ class GuestPackTests(GuestTestBase):
         }, format='json')
         self.assertEqual(response.json(), {'enabled': False})
 
+    def test_pack_value_arrives_as_number_even_when_recommender_sends_string(self):
+        """Regression for the live black-screen crash: SixpackResultSerializer's
+        DecimalField serializes pack_value as a JSON string upstream."""
+        self._seed_swipes(self.session)
+        mock_response = self._mock_pack_response()
+        mock_response['pack_value'] = '26.79'
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=mock_response):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['pack_value'], 26.79)
+        self.assertIsInstance(body['pack_value'], float)
+
+    def test_pack_value_none_stays_none(self):
+        self._seed_swipes(self.session)
+        mock_response = self._mock_pack_response()
+        mock_response['pack_value'] = None
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=mock_response):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.assertIsNone(response.json()['pack_value'])
+
+    def test_beers_carry_role(self):
+        self._seed_swipes(self.session)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        body = response.json()
+        self.assertEqual(body['beers'][0]['role'], 'core')
+        self.assertEqual(body['beers'][1]['role'], 'core')
+
+    def test_untappd_rating_and_abv_defensively_coerced(self):
+        """A malformed upstream number must not crash the response —
+        falls back to None rather than raising."""
+        self._seed_swipes(self.session)
+        mock_response = self._mock_pack_response()
+        mock_response['slots'][0]['beer']['untappd_rating'] = 'n/a'
+        mock_response['slots'][0]['beer']['abv'] = ''
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=mock_response):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.assertEqual(response.status_code, 200)
+        beer = response.json()['beers'][0]
+        self.assertIsNone(beer['untappd_rating'])
+        self.assertIsNone(beer['abv'])
+
+    def test_locked_and_exclude_forwarded_to_service(self):
+        self._seed_swipes(self.session)
+        locked = [{'product_id': '1000', 'role': 'safe'}]
+        exclude = ['2000', '2001']
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          return_value=self._mock_pack_response()) as mocked:
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+                'locked': locked, 'exclude': exclude,
+            }, format='json')
+        self.assertEqual(response.status_code, 200)
+        kwargs = mocked.call_args.kwargs
+        self.assertEqual(kwargs['locked'], locked)
+        self.assertEqual(kwargs['exclude'], exclude)
+
+    def test_locked_excluded_overlap_rejected(self):
+        self._seed_swipes(self.session)
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': self.session.token, 'count': 2, 'budget': 20,
+            'locked': [{'product_id': '1000', 'role': 'safe'}],
+            'exclude': ['1000'],
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'invalid_locked')
+
+    def test_locked_longer_than_count_rejected(self):
+        self._seed_swipes(self.session)
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': self.session.token, 'count': 2, 'budget': 20,
+            'locked': [
+                {'product_id': '1000', 'role': 'safe'},
+                {'product_id': '1001', 'role': 'adjacent'},
+                {'product_id': '1002', 'role': 'wildcard'},
+            ],
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'invalid_locked')
+
+    def test_locked_invalid_role_rejected(self):
+        self._seed_swipes(self.session)
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': self.session.token, 'count': 2, 'budget': 20,
+            'locked': [{'product_id': '1000', 'role': 'bogus'}],
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'invalid_locked')
+
+    def test_exclude_over_max_rejected(self):
+        self._seed_swipes(self.session)
+        response = self.client.post('/api/recommendations/guest/pack/', {
+            'token': self.session.token, 'count': 2, 'budget': 20,
+            'exclude': [str(i) for i in range(201)],
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'invalid_exclude')
+
+    def test_recommender_validation_error_maps_to_invalid_request(self):
+        self._seed_swipes(self.session)
+        with patch.object(RecommendationService, 'get_guest_pack',
+                          side_effect=RecommendationAPIError('bad request', status_code=400)):
+            response = self.client.post('/api/recommendations/guest/pack/', {
+                'token': self.session.token, 'count': 2, 'budget': 20,
+            }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'invalid_request')
+
 
 class GuestClaimTests(GuestTestBase):
 

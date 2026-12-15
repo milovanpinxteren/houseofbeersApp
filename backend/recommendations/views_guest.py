@@ -45,6 +45,61 @@ GUEST_CART_SOURCE = 'web-bierhoppen'
 MIN_PACK_COUNT, MAX_PACK_COUNT = 1, 10
 MIN_PACK_BUDGET, MAX_PACK_BUDGET = 5, 250
 
+VALID_LOCK_ROLES = {'safe', 'adjacent', 'wildcard'}
+MAX_EXCLUDE = 200
+
+
+def _safe_float(value):
+    """float(value), tolerant of None/blank/unparseable input (a future
+    recommender change must never crash the app over a malformed number)."""
+    if value in (None, ''):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_locked(raw, count):
+    """
+    Validate the guest pack editor's `locked` list:
+    `[{product_id, role}]`, role in VALID_LOCK_ROLES, length <= count.
+
+    Returns the parsed list, or None if `raw` is invalid shape/role/length
+    (the caller returns a 400 `invalid_locked`).
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > count:
+        return None
+    parsed = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        product_id = str(item.get('product_id') or '').strip()
+        role = str(item.get('role') or '').strip()
+        if not product_id or role not in VALID_LOCK_ROLES:
+            return None
+        parsed.append({'product_id': product_id, 'role': role})
+    return parsed
+
+
+def _parse_exclude(raw):
+    """Validate the guest pack editor's `exclude` list of product-id
+    strings, length <= MAX_EXCLUDE. Returns the parsed list, or None if
+    invalid (the caller returns a 400 `invalid_exclude`)."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_EXCLUDE:
+        return None
+    parsed = []
+    for item in raw:
+        product_id = str(item or '').strip()
+        if not product_id:
+            return None
+        parsed.append(product_id)
+    return parsed
+
 
 def _guest_card(product) -> dict:
     """The swipe card for a guest: same shape as the member card, but guests
@@ -214,14 +269,38 @@ class GuestPackView(APIView):
                 {'error': 'not_enough_swipes'}, status=status.HTTP_400_BAD_REQUEST
             )
 
+        locked = _parse_locked(request.data.get('locked'), count)
+        if locked is None:
+            return Response(
+                {'error': 'invalid_locked'}, status=status.HTTP_400_BAD_REQUEST
+            )
+        exclude = _parse_exclude(request.data.get('exclude'))
+        if exclude is None:
+            return Response(
+                {'error': 'invalid_exclude'}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if locked and exclude:
+            exclude_set = set(exclude)
+            if any(item['product_id'] in exclude_set for item in locked):
+                return Response(
+                    {'error': 'invalid_locked'}, status=status.HTTP_400_BAD_REQUEST
+                )
+
         feedback = guest_feedback_payload(session)
         service = RecommendationService()
         try:
-            result = service.get_guest_pack(count=count, budget=budget, feedback=feedback)
+            result = service.get_guest_pack(
+                count=count, budget=budget, feedback=feedback,
+                locked=locked, exclude=exclude,
+            )
         except RecommendationAPIError as exc:
             if exc.status_code == 422:
                 return Response(
                     {'error': 'not_enough_beers'}, status=status.HTTP_400_BAD_REQUEST
+                )
+            if exc.status_code == 400:
+                return Response(
+                    {'error': 'invalid_request'}, status=status.HTTP_400_BAD_REQUEST
                 )
             logger.error(f"Guest pack recommender call failed: {exc}")
             return Response(
@@ -248,8 +327,9 @@ class GuestPackView(APIView):
                 'style': beer.get('style') or '',
                 'price': beer.get('price'),
                 'image_url': beer.get('image_url') or '',
-                'untappd_rating': beer.get('untappd_rating'),
-                'abv': beer.get('abv'),
+                'untappd_rating': _safe_float(beer.get('untappd_rating')),
+                'abv': _safe_float(beer.get('abv')),
+                'role': slot.get('role'),
             })
             if variant_id:
                 variant_ids.append(variant_id)
@@ -262,9 +342,15 @@ class GuestPackView(APIView):
         track('bierhoppen_guest_pack', user=None, count=count, budget=budget,
               within_budget=result.get('within_budget'))
 
+        pack_value = result.get('pack_value')
+
         return Response({
             'beers': beers,
-            'pack_value': result.get('pack_value'),
+            # The recommender's SixpackResultSerializer declares pack_value
+            # as a DRF DecimalField, which serializes to a JSON STRING
+            # ("26.79") — the mobile app calls .toFixed() on it, which
+            # crashes on a string. Coerce to a real number here.
+            'pack_value': float(pack_value) if pack_value is not None else None,
             'within_budget': result.get('within_budget'),
             'budget': budget,
             'cart_url': cart_url,

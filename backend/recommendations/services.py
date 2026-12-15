@@ -227,14 +227,23 @@ class RecommendationService:
 
         return self._make_request('POST', '/sixpack/', json=payload)
 
-    def get_guest_pack(self, *, count: int, budget: float, feedback: dict = None) -> dict:
+    def get_guest_pack(
+        self, *, count: int, budget: float, feedback: dict = None,
+        locked: list = None, exclude: list = None,
+    ) -> dict:
         """
         Build a pack for the PUBLIC guest funnel — no email/username identity
         at all (anonymous visitor, no account). Frozen contract B:
-        `{guest: true, count, budget, feedback}` -> `{profile_type: 'guest',
-        slots: [...], pack_value, budget, within_budget}` or a 422
-        `{'error': 'not_enough_beers'}` (raised here as RecommendationAPIError
-        with status_code=422; the view maps that to its own 400).
+        `{guest: true, count, budget, feedback, locked, exclude}` ->
+        `{profile_type: 'guest', slots: [...], pack_value, budget,
+        within_budget}` or a 422 `{'error': 'not_enough_beers'}` (raised here
+        as RecommendationAPIError with status_code=422; the view maps that to
+        its own 400) or a 400 validation error (e.g. locked/exclude overlap;
+        the view maps that to its own 400 `invalid_request`).
+
+        `locked` is the view's `{product_id, role}` shape; mapped here to the
+        recommender's `{shopify_id, role}` slot shape. `exclude` is passed
+        through as-is (a list of product-id strings).
         """
         payload = {
             'guest': True,
@@ -243,6 +252,13 @@ class RecommendationService:
         }
         if feedback:
             payload['feedback'] = feedback
+        if locked:
+            payload['locked'] = [
+                {'shopify_id': item['product_id'], 'role': item['role']}
+                for item in locked
+            ]
+        if exclude:
+            payload['exclude'] = list(exclude)
 
         return self._make_request('POST', '/sixpack/', json=payload)
 
