@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
   Linking,
   Pressable,
@@ -12,7 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { t } from '../../i18n';
 import { colors, spacing, borderRadius, fonts, type } from '../../theme/colors';
-import { Button, Card, EmptyState, Screen } from '../ui';
+import { Button, Card, EmptyState, Screen, SectionHeader } from '../ui';
 import {
   BierhoppenCardStack,
   BierhoppenStackHandle,
@@ -24,7 +25,9 @@ import { useAuth } from '../../context/AuthContext';
 import {
   buildGuestPack,
   claimGuestSession,
+  GuestPackBeer,
   GuestPackErrorCode,
+  GuestPackLockedBeer,
   GuestPackResult,
   isGuestDeckEnabled,
   recordGuestSwipe,
@@ -52,6 +55,13 @@ import { IMAGE_WIDTH, shopifyImage } from '../../utils/shopifyImage';
 
 type Stage = 'intro' | 'unavailable' | 'swiping' | 'form' | 'building' | 'result';
 
+/** Which result-stage edit (if any) is currently in flight. Drives both the
+ * shared disabled/dimmed state and which row shows its own spinner. */
+type PendingEdit =
+  | { type: 'swap' | 'remove'; productId: string }
+  | { type: 'respin' }
+  | null;
+
 const DEFAULT_COUNT = 6;
 const MIN_COUNT = 1;
 const MAX_COUNT = 10;
@@ -59,6 +69,7 @@ const DEFAULT_BUDGET = 25;
 const MIN_BUDGET = 5;
 const MAX_BUDGET = 250;
 const BUDGET_CHIPS = [15, 25, 50];
+const LIKED_RECAP_MAX = 8;
 
 // Mirrors the backend rule (same constant as app/(auth)/register.tsx), so
 // the inline mini-signup's message agrees with the server.
@@ -108,6 +119,23 @@ export default function GuestBierhoppenFlow() {
   const [budgetText, setBudgetText] = useState(String(DEFAULT_BUDGET));
   const [packError, setPackError] = useState<string | null>(null);
   const [packResult, setPackResult] = useState<GuestPackResult | null>(null);
+
+  // Beers liked during the swipe stage, for the "your favorites today" recap
+  // shown above the pack form — purely client-side, no extra request.
+  const likedCards = useMemo(
+    () => cards.filter((card) => verdicts[card.product_id] === 'like'),
+    [cards, verdicts]
+  );
+
+  // ---- Result-stage pack editor (swap / remove / re-spin) ----------------
+  // Session-lifetime accumulator: every beer the visitor has swapped,
+  // removed, or re-spun away gets excluded from every later rebuild too, so
+  // "try again" never hands back something they just rejected. Reset when
+  // they go back to the form (a fresh build starts clean).
+  const [excludedIds, setExcludedIds] = useState<string[]>([]);
+  const [pendingEdit, setPendingEdit] = useState<PendingEdit>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const editing = pendingEdit !== null;
 
   // ---- Inline mini-signup state (result stage) ---------------------------
   const [signupEmail, setSignupEmail] = useState('');
@@ -159,6 +187,8 @@ export default function GuestBierhoppenFlow() {
     if (!token || !budgetValid) return;
     setStage('building');
     setPackError(null);
+    setExcludedIds([]);
+    setEditError(null);
     try {
       const result = await buildGuestPack(token, packCount, budgetValue);
       // The kill switch can flip mid-session: like `start/`, this endpoint
@@ -176,6 +206,79 @@ export default function GuestBierhoppenFlow() {
       setPackError(packErrorMessage(err));
       setStage('form');
     }
+  }
+
+  /**
+   * Shared rebuild for every result-stage edit (swap/remove/re-spin): same
+   * count/budget contract as the initial build, but with `locked`/`exclude`
+   * steering the recommender. On success the new pack replaces the old one
+   * and the given exclude list becomes the new session accumulator; on
+   * failure the current pack stays on screen and `editError` surfaces
+   * inline (handled by the caller never losing `packResult`).
+   */
+  async function runPackEdit(
+    pending: NonNullable<PendingEdit>,
+    count: number,
+    locked: GuestPackLockedBeer[],
+    exclude: string[]
+  ) {
+    if (!token || !packResult || editing) return;
+    setPendingEdit(pending);
+    setEditError(null);
+    try {
+      const result = await buildGuestPack(token, count, packResult.budget, { locked, exclude });
+      // Same kill-switch guard as the initial build.
+      if (!Array.isArray(result?.beers)) {
+        setStage('unavailable');
+        return;
+      }
+      setPackResult(result);
+      setExcludedIds(exclude);
+    } catch (err) {
+      console.log('[BierhoppenGuest] Pack edit error:', err);
+      setEditError(editErrorMessage(err));
+    } finally {
+      setPendingEdit(null);
+    }
+  }
+
+  function handleSwapBeer(beer: GuestPackBeer) {
+    if (!packResult) return;
+    const locked: GuestPackLockedBeer[] = packResult.beers
+      .filter((b) => b.product_id !== beer.product_id)
+      .map((b) => ({ product_id: b.product_id, role: b.role }));
+    const exclude = [...excludedIds, beer.product_id];
+    void runPackEdit({ type: 'swap', productId: beer.product_id }, packResult.beers.length, locked, exclude);
+  }
+
+  function handleRemoveBeer(beer: GuestPackBeer) {
+    if (!packResult || packResult.beers.length <= 1) return;
+    const locked: GuestPackLockedBeer[] = packResult.beers
+      .filter((b) => b.product_id !== beer.product_id)
+      .map((b) => ({ product_id: b.product_id, role: b.role }));
+    const exclude = [...excludedIds, beer.product_id];
+    void runPackEdit(
+      { type: 'remove', productId: beer.product_id },
+      packResult.beers.length - 1,
+      locked,
+      exclude
+    );
+  }
+
+  function handleRespin() {
+    if (!packResult) return;
+    const exclude = [...excludedIds, ...packResult.beers.map((b) => b.product_id)];
+    void runPackEdit({ type: 'respin' }, packResult.beers.length, [], exclude);
+  }
+
+  /** "Aanpassen" — back to the form to re-choose count/budget. Discards the
+   * current pack and the exclude accumulator; the next build starts fresh. */
+  function handleBackToForm() {
+    setPackResult(null);
+    setExcludedIds([]);
+    setEditError(null);
+    setPendingEdit(null);
+    setStage('form');
   }
 
   function handleOrder() {
@@ -320,6 +423,33 @@ export default function GuestBierhoppenFlow() {
           <Text style={styles.formBody}>{t('guest.formBody')}</Text>
         </View>
 
+        {likedCards.length > 0 && (
+          <View style={styles.likedRecapWrap}>
+            <SectionHeader title={t('guest.likedRecapTitle')} />
+            <View style={styles.likedRecapRow}>
+              {likedCards.slice(0, LIKED_RECAP_MAX).map((card) =>
+                card.image_url ? (
+                  <Image
+                    key={card.product_id}
+                    source={{ uri: shopifyImage(card.image_url, IMAGE_WIDTH.thumb) }}
+                    style={styles.likedThumb}
+                    resizeMode="cover"
+                  />
+                ) : (
+                  <View key={card.product_id} style={[styles.likedThumb, styles.likedThumbEmpty]}>
+                    <Ionicons name="beer-outline" size={16} color={colors.textMuted} />
+                  </View>
+                )
+              )}
+              {likedCards.length > LIKED_RECAP_MAX && (
+                <View style={styles.likedMoreChip}>
+                  <Text style={styles.likedMoreText}>+{likedCards.length - LIKED_RECAP_MAX}</Text>
+                </View>
+              )}
+            </View>
+          </View>
+        )}
+
         <Card style={styles.formCard}>
           <Text style={styles.fieldLabel}>{t('guest.countLabel')}</Text>
           <View style={styles.stepperRow}>
@@ -416,42 +546,94 @@ export default function GuestBierhoppenFlow() {
           </Text>
         </View>
 
-        {packResult.beers.map((beer) => (
-          <Card key={beer.product_id} style={styles.resultRow} padded={false}>
-            <View style={styles.resultRowInner}>
-              {beer.image_url ? (
-                <Image
-                  source={{ uri: shopifyImage(beer.image_url, IMAGE_WIDTH.thumb) }}
-                  style={styles.resultThumb}
-                  resizeMode="cover"
-                />
-              ) : (
-                <View style={[styles.resultThumb, styles.resultThumbEmpty]}>
-                  <Ionicons name="beer-outline" size={18} color={colors.textMuted} />
-                </View>
-              )}
-              <View style={styles.resultText}>
-                <Text style={styles.resultName} numberOfLines={2}>
-                  {beer.title}
-                </Text>
-                <Text style={styles.resultMeta} numberOfLines={1}>
-                  {[beer.vendor, beer.style].filter(Boolean).join(' · ')}
-                </Text>
-                {beer.untappd_rating != null && (
-                  <View style={styles.resultRating}>
-                    <Ionicons name="star" size={11} color={colors.primary} />
-                    <Text style={styles.resultRatingText}>{beer.untappd_rating.toFixed(2)}</Text>
+        <View style={[editing && styles.resultListEditing]}>
+          {packResult.beers.map((beer) => {
+            const isSwapping =
+              pendingEdit?.type === 'swap' && pendingEdit.productId === beer.product_id;
+            const isRemoving =
+              pendingEdit?.type === 'remove' && pendingEdit.productId === beer.product_id;
+            return (
+              <Card key={beer.product_id} style={styles.resultRow} padded={false}>
+                <View style={styles.resultRowInner}>
+                  {beer.image_url ? (
+                    <Image
+                      source={{ uri: shopifyImage(beer.image_url, IMAGE_WIDTH.thumb) }}
+                      style={styles.resultThumb}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={[styles.resultThumb, styles.resultThumbEmpty]}>
+                      <Ionicons name="beer-outline" size={18} color={colors.textMuted} />
+                    </View>
+                  )}
+                  <View style={styles.resultText}>
+                    <Text style={styles.resultName} numberOfLines={2}>
+                      {beer.title}
+                    </Text>
+                    <Text style={styles.resultMeta} numberOfLines={1}>
+                      {[beer.vendor, beer.style].filter(Boolean).join(' · ')}
+                    </Text>
+                    {beer.untappd_rating != null && (
+                      <View style={styles.resultRating}>
+                        <Ionicons name="star" size={11} color={colors.primary} />
+                        <Text style={styles.resultRatingText}>
+                          {formatRating(beer.untappd_rating)}
+                        </Text>
+                      </View>
+                    )}
                   </View>
-                )}
-              </View>
-              <Text style={styles.resultPrice}>{priceLabel(beer.price)}</Text>
-            </View>
-          </Card>
-        ))}
+                  <View style={styles.resultRightCol}>
+                    <Text style={styles.resultPrice}>{priceLabel(beer.price)}</Text>
+                    <View style={styles.resultRowActions}>
+                      <Pressable
+                        onPress={() => handleSwapBeer(beer)}
+                        disabled={editing}
+                        hitSlop={8}
+                        accessibilityLabel={t('guest.swapBeerLabel')}
+                        style={({ pressed }) => [
+                          styles.resultRowActionButton,
+                          editing && styles.resultRowActionButtonDisabled,
+                          pressed && !editing && styles.resultRowActionButtonPressed,
+                        ]}
+                      >
+                        {isSwapping ? (
+                          <ActivityIndicator size="small" color={colors.textMuted} />
+                        ) : (
+                          <Ionicons name="refresh" size={16} color={colors.textMuted} />
+                        )}
+                      </Pressable>
+                      {packResult.beers.length > 1 && (
+                        <Pressable
+                          onPress={() => handleRemoveBeer(beer)}
+                          disabled={editing}
+                          hitSlop={8}
+                          accessibilityLabel={t('guest.removeBeerLabel')}
+                          style={({ pressed }) => [
+                            styles.resultRowActionButton,
+                            editing && styles.resultRowActionButtonDisabled,
+                            pressed && !editing && styles.resultRowActionButtonPressed,
+                          ]}
+                        >
+                          {isRemoving ? (
+                            <ActivityIndicator size="small" color={colors.textMuted} />
+                          ) : (
+                            <Ionicons name="close" size={16} color={colors.textMuted} />
+                          )}
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                </View>
+              </Card>
+            );
+          })}
+        </View>
+
+        {!!editError && <Text style={[styles.errorText, styles.packErrorText]}>{editError}</Text>}
 
         <View style={styles.totalRow}>
           <Text style={styles.totalLabel}>
-            {t('guest.resultTotal', { price: `€${packResult.pack_value.toFixed(2)}` })}
+            {t('guest.resultTotal', { price: formatEuro(packResult.pack_value) })}
           </Text>
           <Text
             style={[
@@ -465,11 +647,29 @@ export default function GuestBierhoppenFlow() {
           </Text>
         </View>
 
+        <View style={styles.resultEditActionsRow}>
+          <Button
+            label={t('guest.respinButton')}
+            variant="secondary"
+            size="sm"
+            icon="shuffle"
+            onPress={handleRespin}
+            loading={pendingEdit?.type === 'respin'}
+            disabled={editing}
+            style={styles.respinButton}
+          />
+          <Pressable onPress={handleBackToForm} disabled={editing} hitSlop={8}>
+            <Text style={[styles.editLinkText, editing && styles.editLinkTextDisabled]}>
+              {t('guest.backToForm')}
+            </Text>
+          </Pressable>
+        </View>
+
         <Button
           label={t('guest.orderButton')}
           icon="cart"
           onPress={handleOrder}
-          disabled={!packResult.cart_url}
+          disabled={!packResult.cart_url || editing}
           style={styles.orderButton}
         />
 
@@ -581,7 +781,40 @@ function packErrorMessage(err: unknown): string {
       return t('guest.packUnavailable');
     }
   }
+  // `invalid_request` (malformed locked/exclude payload) and anything else
+  // fall through to the generic message — there is nothing more specific a
+  // visitor could act on.
   return t('guest.packUnavailable');
+}
+
+/**
+ * Same mapping as `packErrorMessage`, but `not_enough_beers` reads
+ * differently once a pack already exists on screen: "no alternative found
+ * at this budget" rather than "we couldn't build a pack at all".
+ */
+function editErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    const code = (err.body as { error?: GuestPackErrorCode } | undefined)?.error;
+    if (code === 'not_enough_beers') return t('guest.editNotEnoughBeers');
+  }
+  return packErrorMessage(err);
+}
+
+/**
+ * Defensive number formatting for values that have historically arrived
+ * from the backend as strings (`pack_value` crashed the whole result screen
+ * on `.toFixed()` when that happened) — never trust the declared type on
+ * the wire, only on the contract.
+ */
+function formatEuro(value: number | string | null | undefined): string {
+  const num = Number(value);
+  return value != null && isFinite(num) ? `€${num.toFixed(2)}` : '—';
+}
+
+/** Same guard as `formatEuro`, without the currency symbol (ratings). */
+function formatRating(value: number | string | null | undefined): string {
+  const num = Number(value);
+  return value != null && isFinite(num) ? num.toFixed(2) : '—';
 }
 
 /**
@@ -673,6 +906,37 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: spacing.xs,
     maxWidth: 320,
+  },
+  likedRecapWrap: {
+    marginBottom: spacing.sm,
+  },
+  likedRecapRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  likedThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: borderRadius.sm,
+    backgroundColor: colors.surfaceLow,
+  },
+  likedThumbEmpty: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  likedMoreChip: {
+    width: 44,
+    height: 44,
+    borderRadius: borderRadius.sm,
+    backgroundColor: colors.surfaceHigh,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  likedMoreText: {
+    fontFamily: fonts.heading,
+    fontSize: 13,
+    color: colors.textMuted,
   },
   formCard: {
     marginBottom: spacing.md,
@@ -811,6 +1075,48 @@ const styles = StyleSheet.create({
     fontFamily: fonts.heading,
     fontSize: 15,
     color: colors.primary,
+  },
+  resultListEditing: {
+    opacity: 0.5,
+  },
+  resultRightCol: {
+    alignItems: 'flex-end',
+    gap: spacing.xs,
+  },
+  resultRowActions: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  resultRowActionButton: {
+    width: 26,
+    height: 26,
+    borderRadius: borderRadius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceLow,
+  },
+  resultRowActionButtonDisabled: {
+    opacity: 0.4,
+  },
+  resultRowActionButtonPressed: {
+    opacity: 0.7,
+  },
+  resultEditActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.md,
+  },
+  respinButton: {
+    flexShrink: 0,
+  },
+  editLinkText: {
+    fontFamily: fonts.serif,
+    fontSize: 13,
+    color: colors.primary,
+  },
+  editLinkTextDisabled: {
+    opacity: 0.5,
   },
   totalRow: {
     flexDirection: 'row',

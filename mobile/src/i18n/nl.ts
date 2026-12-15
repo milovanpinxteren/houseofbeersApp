@@ -1034,6 +1034,16 @@ export default {
     resultOverBudget: 'Net boven je budget',
     orderButton: 'Bestel bij House of Beers',
 
+    likedRecapTitle: 'Jouw favorieten vandaag',
+
+    // Pakket-editor op het resultaatscherm: per bier wisselen/verwijderen,
+    // of het hele pakket opnieuw laten samenstellen.
+    swapBeerLabel: 'Wissel dit bier voor een ander',
+    removeBeerLabel: 'Verwijder dit bier uit je pakket',
+    respinButton: 'Probeer een ander pakket',
+    editNotEnoughBeers:
+      'We vonden geen alternatief binnen dit budget. Probeer het later nog eens.',
+
     // Inline foot-in-the-door mini-signup op het resultaatscherm: alleen
     // e-mail + wachtwoord, de rest vult het lid later aan in de app.
     signupNudgeTitle: 'Bewaar je smaakprofiel',

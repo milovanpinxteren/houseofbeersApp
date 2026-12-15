@@ -1026,6 +1026,15 @@ export default {
     resultOverBudget: 'Just over your budget',
     orderButton: 'Order from House of Beers',
 
+    likedRecapTitle: 'Your favorites today',
+
+    // Pack editor on the result screen: swap/remove a single beer, or
+    // re-spin the whole pack.
+    swapBeerLabel: 'Swap this beer for another',
+    removeBeerLabel: 'Remove this beer from your pack',
+    respinButton: 'Try a different pack',
+    editNotEnoughBeers: "We couldn't find an alternative at this budget. Please try again later.",
+
     // Inline foot-in-the-door mini-signup on the result screen: just email
     // + password, the member fills in the rest later inside the app.
     signupNudgeTitle: 'Save your taste profile',

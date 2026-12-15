@@ -48,6 +48,8 @@ export interface GuestPackBeer {
   image_url: string;
   untappd_rating: number | null;
   abv: number | null;
+  /** Why the recommender picked this beer — used to re-lock it on an edit. */
+  role: 'safe' | 'adjacent' | 'wildcard';
 }
 
 export interface GuestPackResult {
@@ -63,7 +65,21 @@ export interface GuestPackResult {
 export type GuestPackErrorCode =
   | 'not_enough_swipes'
   | 'not_enough_beers'
-  | 'recommender_unavailable';
+  | 'recommender_unavailable'
+  | 'invalid_request';
+
+/** One beer to keep fixed in the pack across a rebuild (swap/remove/re-spin). */
+export interface GuestPackLockedBeer {
+  product_id: string;
+  role: GuestPackBeer['role'];
+}
+
+export interface GuestPackOptions {
+  /** Beers to keep exactly as-is; count must be ≤ the requested `count`. */
+  locked?: GuestPackLockedBeer[];
+  /** Product ids to never recommend again this session (max 200). */
+  exclude?: string[];
+}
 
 export interface GuestClaimResult {
   claimed: true;
@@ -96,16 +112,27 @@ export async function recordGuestSwipe(
 /**
  * Build a pack from the session's recorded swipes. Throws `ApiError` with
  * `body.error` set to a `GuestPackErrorCode` on 400 (not enough swipes/beers
- * for the budget) or 503 (recommender temporarily unavailable).
+ * for the budget, or an invalid `locked`/`exclude` payload) or 503
+ * (recommender temporarily unavailable).
+ *
+ * `opts.locked`/`opts.exclude` drive the result-stage editor (swap one beer,
+ * remove one, or re-spin the whole pack) — omit both for the initial build.
  */
 export async function buildGuestPack(
   token: string,
   count: number,
-  budget: number
+  budget: number,
+  opts?: GuestPackOptions
 ): Promise<GuestPackResult> {
   return apiFetch<GuestPackResult>('/recommendations/guest/pack/', {
     method: 'POST',
-    body: JSON.stringify({ token, count, budget }),
+    body: JSON.stringify({
+      token,
+      count,
+      budget,
+      ...(opts?.locked ? { locked: opts.locked } : {}),
+      ...(opts?.exclude ? { exclude: opts.exclude } : {}),
+    }),
   });
 }
 
