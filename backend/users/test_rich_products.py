@@ -81,7 +81,7 @@ FROZEN_KEYS = {
     'id', 'title', 'vendor', 'product_type', 'style', 'tags', 'price',
     'variant_id', 'image_url', 'image_urls', 'handle', 'product_url',
     'created_at', 'abv', 'untappd_rating', 'untappd_checkins', 'untappd_url',
-    'country', 'volume', 'description', 'inventory',
+    'country', 'volume', 'description', 'description_items', 'inventory',
 }
 
 
@@ -168,15 +168,63 @@ class RichProductParsingTests(TestCase):
         self.assertIsNone(parsed['volume'])
         self.assertEqual(parsed['style'], 'IPA')  # falls back to product_type
 
-    def test_description_truncated_to_300_chars_with_ellipsis(self):
+    def test_description_under_cap_untouched(self):
+        """Up to 1200 chars passes through whole — the ⓘ overlay shows the
+        full description, a mid-sentence cut there reads as a bug."""
         from users.services.shopify import ShopifyService
 
-        long_desc = 'B' * 400
+        long_desc = 'B' * 1100
         node = _product_node(description=long_desc)
         parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['description'], 'B' * 1100)
 
-        self.assertEqual(parsed['description'], 'B' * 300 + '...')
-        self.assertTrue(parsed['description'].endswith('...'))
+    def test_overlong_description_cut_at_sentence_end(self):
+        from users.services.shopify import ShopifyService
+
+        long_desc = ('Een zin. ' * 200).strip()  # ~1800 chars of sentences
+        node = _product_node(description=long_desc)
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertLessEqual(len(parsed['description']), 1200)
+        self.assertTrue(parsed['description'].endswith('.'))
+        self.assertFalse(parsed['description'].endswith('...'))
+
+    def test_overlong_description_without_sentences_gets_ellipsis(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(description='B' * 1500)
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['description'], 'B' * 1200 + '...')
+
+    def test_description_items_parsed_from_ul(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(description='proza')
+        node['descriptionHtml'] = (
+            '<p>proza</p><ul><li>Alcoholpercentage: <strong>10%</strong></li>'
+            '<li>Volume: 33 cl</li><li>  Land:   Belgie </li></ul>'
+        )
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['description_items'], [
+            'Alcoholpercentage: 10%', 'Volume: 33 cl', 'Land: Belgie',
+        ])
+
+    def test_description_items_empty_without_list(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(description='alleen proza')
+        node['descriptionHtml'] = '<p>alleen proza</p>'
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(parsed['description_items'], [])
+
+    def test_description_items_capped_at_twelve(self):
+        from users.services.shopify import ShopifyService
+
+        node = _product_node(description='x')
+        node['descriptionHtml'] = '<ul>' + ''.join(
+            f'<li>Item {i}</li>' for i in range(20)
+        ) + '</ul>'
+        parsed = ShopifyService._parse_rich_product(node)
+        self.assertEqual(len(parsed['description_items']), 12)
 
     def test_short_description_untouched(self):
         from users.services.shopify import ShopifyService
@@ -314,15 +362,17 @@ class RichProductDescriptionBoilerplateTests(TestCase):
             'Let op: dit bier is tijdelijk beperkt verkrijgbaar.',
         )
 
-    def test_boilerplate_strip_happens_before_the_300_char_truncation(self):
+    def test_boilerplate_strip_happens_before_the_truncation(self):
+        """The boilerplate must not eat the cap's budget: with the prefix
+        stripped first, prose that fits the 1200-char cap stays whole."""
         from users.services.shopify import ShopifyService
 
-        prose = 'B' * 350
+        prose = 'B' * 1150
         node = _product_node(
             description=f'Productdetails: Untappd Score: 4.15 {prose}'
         )
         parsed = ShopifyService._parse_rich_product(node)
-        self.assertEqual(parsed['description'], 'B' * 300 + '...')
+        self.assertEqual(parsed['description'], 'B' * 1150)
 
 
 class RichProductPurchasabilityTests(TestCase):

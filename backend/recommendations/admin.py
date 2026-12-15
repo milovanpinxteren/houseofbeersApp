@@ -40,7 +40,7 @@ class SwipeSettingsAdmin(admin.ModelAdmin):
                            'to someone\'s deck. Likes never return.'
         }),
         ('Uitsluitingen', {
-            'fields': ('excluded_tags', 'excluded_product_types'),
+            'fields': ('excluded_tags', 'excluded_product_types', 'excluded_styles'),
             'description': 'Comma-separated, case-insensitive.'
         }),
         ('Gastfunnel', {

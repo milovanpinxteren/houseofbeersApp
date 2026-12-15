@@ -55,6 +55,7 @@ def _guest_candidate_pool(products, cfg) -> list:
     """
     excluded_tags = services_swipe._csv_set(cfg.excluded_tags)
     excluded_types = services_swipe._csv_set(cfg.excluded_product_types)
+    excluded_styles = services_swipe._csv_set(cfg.excluded_styles)
 
     pool = []
     for product in products:
@@ -64,6 +65,9 @@ def _guest_candidate_pool(products, cfg) -> list:
         if tags & excluded_tags:
             continue
         if services_swipe._norm(product.get('product_type')) in excluded_types:
+            continue
+        if services_swipe._norm(services_swipe.product_style(product)) in excluded_styles:
+            # e.g. 'Glazen' — see the identical guard in _candidate_pool.
             continue
         if not services_swipe._has_judgeable_data(product):
             continue

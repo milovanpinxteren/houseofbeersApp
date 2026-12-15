@@ -676,6 +676,43 @@ class MinimumCardDataTests(SwipeTestBase):
         self.assertEqual(skip_logs, [])
 
 
+class ExcludedStyleTests(SwipeTestBase):
+    """
+    Styles on the excluded_styles list never enter the pool. Live finding
+    2026-12-15: glasses carry soort_bier 'Glazen', a legitimate-looking
+    STYLE — and the cold-start deck picks the best product per style, so
+    nearly every brand-new member was dealt a glass.
+    """
+
+    def _pool_ids(self, products):
+        prime_cache(products)
+        SwipeDeck.objects.all().delete()
+        cfg = SwipeSettings.load()
+        pool = services_swipe._candidate_pool(
+            self.user, services_swipe._get_rich_products(), cfg
+        )
+        return {str(p['id']) for p in pool}
+
+    def test_glazen_style_excluded_by_default(self):
+        products = [make_product(i) for i in range(4)]
+        products[0]['style'] = 'Glazen'
+        pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+        self.assertIn('1001', pool)
+
+    def test_exclusion_is_case_insensitive_and_admin_tunable(self):
+        cfg = SwipeSettings.load()
+        cfg.excluded_styles = 'glazen, Medebier'
+        cfg.save()
+        products = [make_product(i) for i in range(4)]
+        products[0]['style'] = 'GLAZEN'
+        products[1]['style'] = 'medebier'
+        pool = self._pool_ids(products)
+        self.assertNotIn('1000', pool)
+        self.assertNotIn('1001', pool)
+        self.assertIn('1002', pool)
+
+
 class ImageRequiredTests(SwipeTestBase):
     """
     A swipe card with no photo is useless, even when it carries real beer

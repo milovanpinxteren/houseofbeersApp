@@ -86,6 +86,7 @@ def _card(product, favorite_variants) -> dict:
             [product.get('image_url')] if product.get('image_url') else []
         ),
         'description': product.get('description') or '',
+        'description_items': product.get('description_items') or [],
         'product_url': product.get('product_url') or '',
         'country': product.get('country'),
         'volume': product.get('volume'),
@@ -110,6 +111,7 @@ def _card_from_swipe(swipe, favorite_variants) -> dict:
         'image_url': swipe.image_url,
         'image_urls': [swipe.image_url] if swipe.image_url else [],
         'description': '',
+        'description_items': [],
         'product_url': swipe.product_url,
         'country': None,
         'volume': None,

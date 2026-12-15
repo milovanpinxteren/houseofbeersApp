@@ -3,6 +3,7 @@ import logging
 import re
 import time
 import uuid
+from html.parser import HTMLParser
 from urllib.parse import quote
 import requests
 from typing import Optional
@@ -32,6 +33,79 @@ logger = logging.getLogger(__name__)
 # real prose starts, whether or not the boilerplate block is the WHOLE
 # description.
 _PRODUCTDETAILS_PREFIX_RE = re.compile(r'^\s*productdetails\s*:\s*', re.IGNORECASE)
+
+
+class _DescriptionHtmlParser(HTMLParser):
+    """Splits a descriptionHtml blob into prose paragraphs and <li> items.
+
+    Shopify product descriptions carry the "Productdetails" block as a
+    real <ul>; flattened to prose it is noise, but as list ITEMS it is
+    useful — the ⓘ overlay renders them as native bullets (PO 2026-12-15).
+    The PROSE is rebuilt from the html too (paragraphs per block element,
+    list content excluded) because Shopify's own plain `description` field
+    glues block elements together without whitespace ("proost!Brouwdag:
+    12 december 2024Op vat: ...") and duplicates the list block inline.
+    """
+
+    _BLOCK_TAGS = {'p', 'div', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol'}
+
+    def __init__(self):
+        super().__init__()
+        self.items = []
+        self.paragraphs = []
+        self._in_li = False
+        self._li_buf = []
+        self._para_buf = []
+
+    def _flush_paragraph(self):
+        text = ' '.join(''.join(self._para_buf).split())
+        self._para_buf = []
+        # The "Productdetails:" label itself may be a paragraph right above
+        # the <ul>; with the items extracted it carries no information.
+        if text and not _PRODUCTDETAILS_PREFIX_RE.match(text):
+            self.paragraphs.append(text)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'li':
+            self._in_li = True
+            self._li_buf = []
+        elif tag in self._BLOCK_TAGS:
+            self._flush_paragraph()
+
+    def handle_endtag(self, tag):
+        if tag == 'li' and self._in_li:
+            text = ' '.join(''.join(self._li_buf).split())
+            if text:
+                self.items.append(text[:160])
+            self._in_li = False
+        elif tag in self._BLOCK_TAGS:
+            self._flush_paragraph()
+
+    def handle_data(self, data):
+        if self._in_li:
+            self._li_buf.append(data)
+        else:
+            self._para_buf.append(data)
+
+    def close(self):
+        super().close()
+        self._flush_paragraph()
+
+
+def _parse_description_html(description_html: str, item_cap: int = 12):
+    """(prose, items) from a product's descriptionHtml — see the parser
+    docstring. Returns (None, []) when there is no html to parse (caller
+    falls back to the plain description field)."""
+    if not description_html:
+        return None, []
+    parser = _DescriptionHtmlParser()
+    try:
+        parser.feed(description_html)
+        parser.close()
+    except Exception:  # pragma: no cover - malformed markup, best effort
+        return None, []
+    prose = '\n\n'.join(parser.paragraphs)
+    return prose, parser.items[:item_cap]
 _BOILERPLATE_SEGMENT_RES = [
     re.compile(r'\s*alcoholpercentage\s*:\s*\d+(?:[.,]\d+)?\s*%?', re.IGNORECASE),
     re.compile(r'\s*volume\s*:\s*\d+(?:[.,]\d+)?\s*(?:cl|ml|l)\b\.?', re.IGNORECASE),
@@ -1560,16 +1634,35 @@ class ShopifyService:
             if len(image_urls) >= 5:
                 break
 
-        # Plain-text description, stripped and capped — this feed is a swipe
-        # card, not a product page; 300 chars keeps payload size sane across
-        # the whole catalog. Strip a leading generated "Productdetails:"
-        # block first (see _strip_productdetails_boilerplate) — it just
-        # restates data already shown as chips, and would otherwise eat
-        # most/all of the 300-char budget.
-        description = (node.get('description') or '').strip()
-        description = _strip_productdetails_boilerplate(description)
-        if len(description) > 300:
-            description = description[:300].rstrip() + '...'
+        # Plain-text description, stripped and capped. The cap was 300
+        # chars, but the ⓘ overlay shows this as THE product description
+        # behind a deliberate extra tap — a mid-sentence cut there reads as
+        # a bug (PO 2026-12-15: "hiding/cutting off info feels weird").
+        # 1200 chars covers virtually every real description; the rare
+        # longer one is cut at the last sentence end past 300 so it still
+        # reads as complete prose. Strip a leading generated
+        # "Productdetails:" block first (see
+        # _strip_productdetails_boilerplate) — it just restates data
+        # already shown as chips.
+        # Prefer prose + bullets rebuilt from descriptionHtml (clean
+        # paragraph breaks, list block excluded — it becomes
+        # description_items); fall back to Shopify's flattened plain
+        # description, with the legacy leading-boilerplate strip.
+        html_prose, description_items = _parse_description_html(
+            node.get('descriptionHtml') or ''
+        )
+        if html_prose is not None:
+            description = html_prose
+        else:
+            description = (node.get('description') or '').strip()
+            description = _strip_productdetails_boilerplate(description)
+        if len(description) > 1200:
+            cut = description[:1200]
+            sentence_end = cut.rfind('. ')
+            if sentence_end > 300:
+                description = cut[:sentence_end + 1]
+            else:
+                description = cut.rstrip() + '...'
 
         legacy_id = node.get('legacyResourceId')
         try:
@@ -1609,6 +1702,7 @@ class ShopifyService:
             'country': metafields.get('land_van_herkomst') or None,
             'volume': metafields.get('inhoud') or None,
             'description': description,
+            'description_items': description_items,
             'inventory': variant.get('inventoryQuantity'),
         }
 
@@ -1661,6 +1755,7 @@ class ShopifyService:
                         tags
                         createdAt
                         description
+                        descriptionHtml
                         featuredImage { url }
                         images(first: 5) {
                             edges { node { url } }

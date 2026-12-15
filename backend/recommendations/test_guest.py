@@ -103,6 +103,20 @@ class GuestStartTests(GuestTestBase):
         ids = {card['product_id'] for card in response.json()['cards']}
         self.assertNotIn('1000', ids)
 
+    def test_glazen_style_excluded_from_guest_deck(self):
+        """Glasses (soort_bier 'Glazen') must never reach a guest deck —
+        same live finding as the member pool, separate code path."""
+        products = [make_product(i) for i in range(5)]
+        products[0]['style'] = 'Glazen'
+        prime_cache(products)
+        cfg = SwipeSettings.load()
+        cfg.guest_deck_size = 5
+        cfg.save()
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        ids = {card['product_id'] for card in response.json()['cards']}
+        self.assertNotIn('1000', ids)
+
     def test_merch_tag_excluded_from_guest_deck(self):
         """Excluded tags (e.g. app-only) are kept out, same as the member deck."""
         products = [make_product(i) for i in range(5)]

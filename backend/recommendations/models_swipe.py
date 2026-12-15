@@ -57,6 +57,16 @@ class SwipeSettings(models.Model):
         default='app-only,app-archived,presale',
         help_text="Comma-separated Shopify tags to keep out of the deck",
     )
+    excluded_styles = models.TextField(
+        blank=True,
+        # Live finding 2026-12-15: glasses carry soort_bier 'Glazen', which
+        # makes them a legitimate-looking STYLE — and the cold-start deck
+        # picks the best product of every style, so nearly every brand-new
+        # member/guest got dealt a glass. Style-level exclusion, admin-
+        # tunable like the type/tag lists; comparison is case-insensitive.
+        default='glazen',
+        help_text="Comma-separated styles (soort_bier) to keep out of the deck",
+    )
     coldstart_max_price = models.DecimalField(
         max_digits=6,
         decimal_places=2,

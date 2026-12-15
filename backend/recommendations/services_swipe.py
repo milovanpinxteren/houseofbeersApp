@@ -336,6 +336,7 @@ def _candidate_pool(user, products, cfg) -> list:
     """Rich products minus everything this member should not see today."""
     excluded_tags = _csv_set(cfg.excluded_tags)
     excluded_types = _csv_set(cfg.excluded_product_types)
+    excluded_styles = _csv_set(cfg.excluded_styles)
     now = timezone.now()
     skipped_min_data = 0
     skipped_no_image = 0
@@ -372,6 +373,10 @@ def _candidate_pool(user, products, cfg) -> list:
         if tags & excluded_tags:
             continue
         if _norm(product.get('product_type')) in excluded_types:
+            continue
+        if _norm(product_style(product)) in excluded_styles:
+            # e.g. 'Glazen' — merch that masquerades as a beer STYLE and
+            # would otherwise earn a cold-start slot per style bucket.
             continue
         variant_id = str(product.get('variant_id') or '')
         if variant_id and variant_id in favorite_variants:
