@@ -1363,3 +1363,138 @@ class AuthenticationTests(SwipeTestBase):
         ):
             response = getattr(anonymous, method)(url)
             self.assertIn(response.status_code, (401, 403), f"{method} {url}")
+
+
+class DeckGiftIntegrationTests(SwipeTestBase):
+    """
+    Bierhoppen deck gifts riding along in the swipe deck. The loyalty-side
+    offer/claim/decline logic itself is covered by
+    loyalty/test_deck_gifts.py — this covers the deck integration point:
+    gift serialization in the GET response, the respond endpoint, and that
+    a gift-service failure never breaks deck generation.
+    """
+
+    def _make_gift(self, **kwargs):
+        from loyalty.models import DeckGift
+
+        today = timezone.localdate()
+        defaults = dict(
+            name='Test cadeau', card_title='Een cadeautje!', card_body='Verras jezelf!',
+            gift_type=DeckGift.TYPE_POINTS, points=50,
+            mode=DeckGift.MODE_FIXED,
+            window_start=today - timedelta(days=1), window_end=today + timedelta(days=1),
+            active=True,
+        )
+        defaults.update(kwargs)
+        return DeckGift.objects.create(**defaults)
+
+    def test_deck_without_gift_reports_null(self):
+        response = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('gift', response.json())
+        self.assertIsNone(response.json()['gift'])
+
+    def test_deck_with_fixed_gift_is_offered(self):
+        gift = self._make_gift()
+
+        response = self.client.get('/api/recommendations/swipe/deck/')
+        body = response.json()
+        self.assertIsNotNone(body['gift'])
+        self.assertEqual(body['gift']['gift_id'], gift.id)
+        self.assertEqual(body['gift']['status'], 'offered')
+        self.assertEqual(body['gift']['gift_type'], 'points')
+        self.assertEqual(body['gift']['points'], 50)
+        self.assertIsNone(body['gift']['claim'])
+        self.assertIn(body['gift']['position'], range(0, len(body['cards']) + 1))
+
+        # Re-fetching the same day's deck doesn't re-roll or duplicate.
+        response2 = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertEqual(response2.json()['gift']['gift_id'], gift.id)
+
+    def test_gift_outside_window_is_null(self):
+        today = timezone.localdate()
+        self._make_gift(
+            window_start=today + timedelta(days=5),
+            window_end=today + timedelta(days=10),
+        )
+        response = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertIsNone(response.json()['gift'])
+
+    def test_claim_points_gift_via_respond_endpoint(self):
+        gift = self._make_gift()
+        self.client.get('/api/recommendations/swipe/deck/')  # offers it
+
+        response = self.client.post(
+            '/api/recommendations/swipe/gift/respond/',
+            {'gift_id': gift.id, 'verdict': 'claim'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.json()['gift']
+        self.assertEqual(body['status'], 'claimed')
+        self.assertEqual(body['claim']['points_awarded'], 50)
+        self.assertIsNone(body['claim']['discount_code'])
+
+        # Reflected on the next deck GET too.
+        deck_response = self.client.get('/api/recommendations/swipe/deck/')
+        self.assertEqual(deck_response.json()['gift']['status'], 'claimed')
+
+    def test_decline_gift_via_respond_endpoint(self):
+        gift = self._make_gift()
+        self.client.get('/api/recommendations/swipe/deck/')
+
+        response = self.client.post(
+            '/api/recommendations/swipe/gift/respond/',
+            {'gift_id': gift.id, 'verdict': 'decline'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['gift']['status'], 'declined')
+
+    def test_claim_discount_gift_mint_failure_returns_502(self):
+        from loyalty.models import DeckGift
+
+        gift = self._make_gift(
+            gift_type=DeckGift.TYPE_DISCOUNT_CODE,
+            discount_type='fixed_amount', discount_value=Decimal('5.00'),
+            points=0,
+        )
+        self.client.get('/api/recommendations/swipe/deck/')
+
+        with patch('loyalty.services.discounts.create_discount_code') as mock_create:
+            mock_create.return_value = None
+            response = self.client.post(
+                '/api/recommendations/swipe/gift/respond/',
+                {'gift_id': gift.id, 'verdict': 'claim'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()['error'], 'mint_failed')
+
+        from loyalty.models import DeckGiftAward
+        award = DeckGiftAward.objects.get(gift=gift, user=self.user)
+        self.assertEqual(award.status, DeckGiftAward.STATUS_OFFERED)
+
+    def test_respond_without_offer_returns_404(self):
+        gift = self._make_gift()
+        # Never fetched the deck, so there is no DeckGiftAward for this gift.
+        response = self.client.post(
+            '/api/recommendations/swipe/gift/respond/',
+            {'gift_id': gift.id, 'verdict': 'claim'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_gift_service_exception_does_not_break_deck(self):
+        self._make_gift()
+
+        with patch('loyalty.services.gifts.offer_gift_for_deck') as mock_offer:
+            mock_offer.side_effect = Exception("boom")
+            response = self.client.get('/api/recommendations/swipe/deck/')
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body['enabled'])
+        self.assertIsNone(body['gift'])
+        self.assertGreater(len(body['cards']), 0)

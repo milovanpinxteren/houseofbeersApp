@@ -4,12 +4,13 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
-from .models import PointsBalance, Redemption, BirthdayReward, BirthdayRewardConfig
+from .models import (PointsBalance, Redemption, BirthdayReward, BirthdayRewardConfig,
+                     DeckGiftAward)
 from .services import LoyaltyService
 from .serializers import (
     RewardSerializer, PointsBalanceSerializer, PointsTransactionSerializer,
     RedemptionSerializer, RedeemRewardSerializer, LoyaltySummarySerializer,
-    PointsRuleSerializer, serialize_birthday_reward
+    PointsRuleSerializer, serialize_birthday_reward, serialize_deck_gift_award
 )
 
 logger = logging.getLogger(__name__)
@@ -131,6 +132,7 @@ class RedemptionsListView(APIView):
 
     # One gift per year, so this is five years of history.
     BIRTHDAY_HISTORY_LIMIT = 5
+    GIFT_AWARD_HISTORY_LIMIT = 10
 
     def get(self, request):
         service = LoyaltyService()
@@ -145,9 +147,20 @@ class RedemptionsListView(APIView):
             ).order_by('-year', '-issued_at')[:self.BIRTHDAY_HISTORY_LIMIT]
         ]
 
+        gift_awards = [
+            serialize_deck_gift_award(award)
+            for award in DeckGiftAward.objects.filter(
+                user=request.user,
+                status=DeckGiftAward.STATUS_CLAIMED,
+            ).exclude(discount_code='').order_by(
+                '-resolved_at'
+            )[:self.GIFT_AWARD_HISTORY_LIMIT]
+        ]
+
         return Response({
             'redemptions': serializer.data,
             'birthday_rewards': birthday_rewards,
+            'gift_awards': gift_awards,
         })
 
 

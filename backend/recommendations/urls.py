@@ -31,6 +31,7 @@ urlpatterns = [
     path('swipe/liked/', views_swipe.SwipeLikedView.as_view(), name='swipe-liked'),
     path('swipe/liked/cart/', views_swipe.SwipeLikedCartView.as_view(), name='swipe-liked-cart'),
     path('swipe/liked/<str:product_id>/', views_swipe.SwipeLikedDetailView.as_view(), name='swipe-liked-detail'),
+    path('swipe/gift/respond/', views_swipe.SwipeGiftRespondView.as_view(), name='swipe-gift-respond'),
 
     # Bierhoppen public guest funnel (anonymous — no auth, except claim).
     path('guest/start/', views_guest.GuestStartView.as_view(), name='guest-start'),

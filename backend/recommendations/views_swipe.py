@@ -142,6 +142,40 @@ def _card_from_swipe(swipe, favorite_variants) -> dict:
     }
 
 
+def _serialize_gift(award, position):
+    """
+    The FROZEN `gift` shape (deck GET response AND the respond endpoint) —
+    see loyalty.models_gifts / the Bierhoppen gift card spec. `award` may be
+    None (no gift offered this deck).
+    """
+    if award is None:
+        return None
+
+    from loyalty.models import DeckGift, DeckGiftAward
+
+    gift = award.gift
+    claim = None
+    if award.status == DeckGiftAward.STATUS_CLAIMED:
+        claim = {
+            'points_awarded': award.points_awarded,
+            'discount_code': award.discount_code or None,
+            'cart_url': award.cart_url or None,
+            'expires_at': award.code_expires_at.isoformat() if award.code_expires_at else None,
+        }
+
+    return {
+        'gift_id': gift.id,
+        'title': gift.card_title,
+        'body': gift.card_body,
+        'gift_type': gift.gift_type,
+        'points': gift.points if gift.gift_type == DeckGift.TYPE_POINTS else None,
+        'terms_url': gift.terms_url or None,
+        'position': position,
+        'status': award.status,
+        'claim': claim,
+    }
+
+
 class SwipeDeckView(APIView):
     """Today's deck: generated and persisted on the first call of the day."""
 
@@ -192,6 +226,7 @@ class SwipeDeckView(APIView):
             'completed': bool(deck.completed_at),
             'cards': cards,
             'liked_today': liked_today,
+            'gift': _serialize_gift(deck.gift_award, deck.gift_position),
         })
 
 
@@ -353,3 +388,48 @@ class SwipeLikedDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
         return Response({'removed': True})
+
+
+class SwipeGiftRespondView(APIView):
+    """Claim or decline a Bierhoppen deck gift. MEMBER-ONLY."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from loyalty.services.gifts import GiftMintFailed, claim_gift, decline_gift
+
+        gift_id = request.data.get('gift_id')
+        verdict = str(request.data.get('verdict') or '').strip().lower()
+
+        if not gift_id or verdict not in ('claim', 'decline'):
+            return Response(
+                {'error': "gift_id and verdict ('claim'|'decline') are required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if verdict == 'claim':
+            try:
+                award = claim_gift(gift_id, request.user)
+            except GiftMintFailed:
+                return Response(
+                    {'error': 'mint_failed'},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+        else:
+            award = decline_gift(gift_id, request.user)
+
+        if award is None:
+            return Response(
+                {'error': 'No gift offer found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        track('bierhoppen_gift_respond', user=request.user,
+              gift_id=gift_id, verdict=verdict, status=award.status)
+
+        deck = SwipeDeck.objects.filter(
+            user=request.user, gift_award=award
+        ).order_by('-date').first()
+        gift_position = deck.gift_position if deck else None
+
+        return Response({'gift': _serialize_gift(award, gift_position)})

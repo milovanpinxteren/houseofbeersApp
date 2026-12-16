@@ -757,10 +757,35 @@ def get_or_create_deck(user, date=None) -> SwipeDeck:
             if item['product_id'] in boosted_ids:
                 item['boosted'] = True
 
-    deck, _created = SwipeDeck.objects.get_or_create(
+    deck, created = SwipeDeck.objects.get_or_create(
         user=user, date=date, defaults={'items': items}
     )
+    if created:
+        _maybe_attach_gift(deck, user, date, items)
     return deck
+
+
+def _maybe_attach_gift(deck, user, date, items):
+    """
+    Offer a Bierhoppen gift on a BRAND NEW deck only (never re-rolled on a
+    refetch). A bug here must never break deck generation — same philosophy
+    as the campaigns sync hook in loyalty/services/points.py.
+    """
+    try:
+        from loyalty.services.gifts import offer_gift_for_deck
+
+        award = offer_gift_for_deck(user, date)
+        if award is None:
+            return
+        deck.gift_award = award
+        deck.gift_position = random.Random(
+            f"giftpos:{user.id}:{date.isoformat()}"
+        ).randrange(max(len(items), 1) + 1)
+        deck.save(update_fields=['gift_award', 'gift_position'])
+    except Exception:
+        logger.exception(
+            f"Bierhoppen gift offer failed for user={user.id} date={date.isoformat()}"
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ from .models import (PointsRule, RewardCategory, Reward, PointsBalance, PointsTr
                      BirthdayRewardConfig, BirthdayReward,
                      Campaign, CampaignAward, CampaignPreview, CampaignRaffle,
                      CampaignRafflePrize, CampaignRaffleWinner, RaffleEntry,
-                     ServiceGrant)
+                     ServiceGrant, DeckGift, DeckGiftAward)
 
 logger = logging.getLogger(__name__)
 
@@ -804,6 +804,73 @@ class ServiceGrantAdmin(admin.ModelAdmin):
                      'shopify_customer_id', 'user__email']
     readonly_fields = [f.name for f in ServiceGrant._meta.fields]
     ordering = ['-created_at']
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(DeckGift)
+class DeckGiftAdmin(admin.ModelAdmin):
+    """Bierhoppen deck gift — MEMBER-ONLY (the guest swipe funnel never
+    sees these, a legal constraint on undisclosed chance-based rewards for
+    anonymous visitors)."""
+    list_display = ['name', 'gift_type', 'mode', 'active', 'window_start',
+                    'window_end', 'total_cap', 'claimed_count']
+    list_filter = ['gift_type', 'mode', 'active']
+    search_fields = ['name', 'card_title']
+    readonly_fields = ['created_at', 'updated_at', 'claimed_count']
+    ordering = ['-created_at']
+
+    fieldsets = (
+        (None, {
+            'fields': ('name', 'card_title', 'card_body', 'gift_type', 'active'),
+        }),
+        ('Puntencadeau', {
+            'fields': ('points',),
+            'description': 'Advies: houd de waarde onder €449 i.v.m. '
+                           'kansspelbelasting bij willekeurige cadeaus.',
+        }),
+        ('Kortingscode / gratis product', {
+            'fields': ('discount_type', 'discount_value', 'discount_product_gid',
+                      'discount_validity_days', 'discount_title'),
+        }),
+        ('Aanbiedingslogica', {
+            'fields': ('mode', 'odds', 'window_start', 'window_end'),
+            'description': "'Willekeurig' rolt 1 op de N decks, deterministisch "
+                           "per (cadeau, lid, dag) — een opnieuw opgebouwde deck "
+                           "rolt nooit een ander antwoord.",
+        }),
+        ('Kansspel-limieten', {
+            'fields': ('total_cap', 'terms_url'),
+            'description': "Houd de totale potwaarde ≤ €4.500 voor het "
+                           "kleine-kansspelregime. Spelvoorwaarden zijn "
+                           "VERPLICHT bij willekeurige cadeaus.",
+        }),
+        ('Metadata', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',),
+        }),
+    )
+
+    def claimed_count(self, obj):
+        if not obj.pk:
+            return '-'
+        return obj.awards.filter(status=DeckGiftAward.STATUS_CLAIMED).count()
+    claimed_count.short_description = 'Aantal geclaimd'
+
+
+@admin.register(DeckGiftAward)
+class DeckGiftAwardAdmin(admin.ModelAdmin):
+    """Read-only: awards are only ever written by the claim/offer service."""
+    list_display = ['gift', 'user', 'status', 'deck_date', 'resolved_at',
+                    'discount_code']
+    list_filter = ['status', 'gift']
+    search_fields = ['user__email', 'gift__name', 'discount_code']
+    readonly_fields = [f.name for f in DeckGiftAward._meta.fields]
+    ordering = ['-offered_at']
 
     def has_add_permission(self, request):
         return False

@@ -203,6 +203,17 @@ class SwipeDeck(models.Model):
     completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Bierhoppen gift card (MEMBER-ONLY — offered at most once per gift per
+    # member, decided when the deck row is first created; see
+    # loyalty.services.gifts.offer_gift_for_deck and
+    # services_swipe.get_or_create_deck). related_name='+' because loyalty
+    # already owns the reverse accessor via DeckGiftAward itself.
+    gift_award = models.ForeignKey(
+        'loyalty.DeckGiftAward', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='+',
+    )
+    gift_position = models.PositiveSmallIntegerField(null=True, blank=True)
+
     class Meta:
         db_table = 'recommendations_swipe_deck'
         unique_together = ['user', 'date']

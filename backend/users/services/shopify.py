@@ -1837,6 +1837,7 @@ class ShopifyService:
         'HOB-': 'loyalty',     # loyalty reward redemptions + campaign qualification codes
         'BDAY-': 'birthday',   # birthday gift codes
         'WIN-': 'raffle',      # campaign raffle prize codes
+        'GIFT-': 'deck_gift',  # Bierhoppen deck gift codes
     }
 
     def get_app_sales_report(self, start_date: str, end_date: str) -> Optional[dict]:

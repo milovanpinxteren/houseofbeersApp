@@ -104,6 +104,23 @@ def serialize_birthday_reward(reward, config):
     }
 
 
+def serialize_deck_gift_award(award):
+    """One claimed Bierhoppen deck gift (code-bearing) for the Codes tab."""
+    from django.utils import timezone
+
+    gift = award.gift
+    return {
+        'id': award.id,
+        'gift_name': gift.name,
+        'discount_code': award.discount_code,
+        'cart_url': award.cart_url or None,
+        'discount_type': gift.discount_type,
+        'discount_value': str(gift.discount_value) if gift.discount_value is not None else None,
+        'code_expires_at': award.code_expires_at,
+        'expired': bool(award.code_expires_at and award.code_expires_at <= timezone.now()),
+    }
+
+
 class RedeemRewardSerializer(serializers.Serializer):
     reward_id = serializers.IntegerField()
 
