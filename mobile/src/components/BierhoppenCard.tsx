@@ -5,6 +5,7 @@ import {
   GestureResponderEvent,
   Image,
   LayoutChangeEvent,
+  Linking,
   PanResponder,
   Platform,
   Pressable,
@@ -20,7 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { t } from '../i18n';
 import { colors, spacing, borderRadius, fonts } from '../theme/colors';
-import { SwipeCard, SwipeVerdict } from '../api/swipe';
+import { DeckGift, SwipeCard, SwipeVerdict } from '../api/swipe';
 import { IMAGE_WIDTH, shopifyImage } from '../utils/shopifyImage';
 
 /**
@@ -237,12 +238,56 @@ function IconAction({
 }
 
 /**
+ * The gift card's face — deliberately NOT photo-based: a warm brand-accent
+ * panel (gift icon + title + body in the editorial serif), no price,
+ * rating, photo carousel, or ⓘ/favorite/share/order affordances. Rendered
+ * INSTEAD of the normal beer face whenever `card._gift` is set (see
+ * `BierhoppenCard` below) — the stack's drag/fling/flash machinery and the
+ * floating controls are completely untouched, only the face differs.
+ */
+function GiftFace({ gift }: { gift: DeckGift }) {
+  return (
+    <View style={styles.giftFace}>
+      <LinearGradient
+        colors={[colors.surfaceHigh, colors.surface]}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
+      <View style={styles.giftContent}>
+        <View style={styles.giftIconWrap}>
+          <Ionicons name="gift-outline" size={48} color={colors.primary} />
+        </View>
+        <Text style={styles.giftTitle}>{gift.title}</Text>
+        {!!gift.body && <Text style={styles.giftBody}>{gift.body}</Text>}
+        {!!gift.terms_url && (
+          <Pressable
+            onPress={() =>
+              Linking.openURL(gift.terms_url!).catch((err) =>
+                console.log('[Bierhoppen] Gift terms link error:', err)
+              )
+            }
+            hitSlop={10}
+            style={({ pressed }) => [styles.giftTermsLink, pressed && { opacity: 0.7 }]}
+          >
+            <Text style={styles.giftTermsLinkText}>{t('swipe.giftTerms')}</Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+
+/**
  * The card face: the product photo full-bleed as the BACKGROUND, a warm
  * near-black gradient scrim over the lower half, and all content anchored to
  * the bottom over that scrim (Tinder idiom). The description is NOT on the
  * face — it lives behind the ⓘ button (`onInfo`), which the stack renders as
  * a bottom-sheet overlay. Used as the top card and (static, dimmed) as the
  * peek behind it; the peek passes neither actions nor onInfo.
+ *
+ * A gift card (`card._gift` set) renders `GiftFace` instead — same
+ * component, same stack, so the drag/fling/flash gesture never has to know
+ * the difference.
  */
 export function BierhoppenCard({
   card,
@@ -273,6 +318,10 @@ export function BierhoppenCard({
    */
   overlayHint?: string;
 }) {
+  if (card._gift) {
+    return <GiftFace gift={card._gift} />;
+  }
+
   const rating = card.untappd_rating;
   const images = cardImages(card);
   // Only the top/interactive card (the one with onInfo wired up) cycles
@@ -630,6 +679,10 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
     const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const HOLD_FADE_DELAY_MS = 150;
     function handleHoldStart() {
+      // Peek-at-the-label exists to reveal the bottle label under the
+      // title/meta block — a gift card has neither, so holding it does
+      // nothing (spec: disable hold-to-peek for gift cards).
+      if (latest.current.props.cards[0]?._gift) return;
       if (holdTimer.current) clearTimeout(holdTimer.current);
       holdTimer.current = setTimeout(() => {
         Animated.timing(holdFade, {
@@ -818,6 +871,11 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
 
     const [top, next] = props.cards;
     if (!top) return null;
+    // A gift card: no ⓘ, no favorite/share/order rail, no skip button, and
+    // the like/dislike controls relabel to claim/decline. The drag/fling
+    // mechanics below are completely unaware of this — only what gets
+    // rendered around them changes.
+    const topIsGift = !!top._gift;
 
     const rotate = pan.x.interpolate({
       inputRange: [-REVEAL_DISTANCE * 1.5, 0, REVEAL_DISTANCE * 1.5],
@@ -910,11 +968,11 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
         >
           <BierhoppenCard
             card={top}
-            onInfo={() => setInfoOpen(true)}
-            overlayHint={props.overlayHint}
+            onInfo={topIsGift ? undefined : () => setInfoOpen(true)}
+            overlayHint={topIsGift ? undefined : props.overlayHint}
             contentOpacity={holdFade}
             actions={
-              props.hideActions
+              props.hideActions || topIsGift
                 ? undefined
                 : {
                     isFavorite: props.favoriteIds.has(top.product_id) || top.is_favorite,
@@ -942,7 +1000,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
             style={[styles.stamp, styles.stampLike, { opacity: likeOpacity }]}
           >
             <Text style={[styles.stampText, styles.stampTextLike]}>
-              {t('swipe.stampLike')}
+              {t(topIsGift ? 'swipe.giftStampClaim' : 'swipe.stampLike')}
             </Text>
           </Animated.View>
           <Animated.View
@@ -950,7 +1008,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
             style={[styles.stamp, styles.stampNope, { opacity: nopeOpacity }]}
           >
             <Text style={[styles.stampText, styles.stampTextNope]}>
-              {t('swipe.stampNope')}
+              {t(topIsGift ? 'swipe.giftStampDecline' : 'swipe.stampNope')}
             </Text>
           </Animated.View>
         </Animated.View>
@@ -962,7 +1020,7 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
         <View style={styles.controlsOverlay} pointerEvents="box-none">
           <Pressable
             onPress={() => triggerSwipe('dislike')}
-            accessibilityLabel={t('swipe.dislike')}
+            accessibilityLabel={t(topIsGift ? 'swipe.giftDecline' : 'swipe.dislike')}
             style={({ pressed }) => [
               styles.control,
               styles.controlDislike,
@@ -971,30 +1029,37 @@ export const BierhoppenCardStack = forwardRef<BierhoppenStackHandle, StackProps>
           >
             <Ionicons name="close" size={26} color={colors.error} />
           </Pressable>
-          <Pressable
-            onPress={() => triggerSwipe('skip')}
-            accessibilityLabel={t('swipe.skip')}
-            style={({ pressed }) => [styles.skipControl, pressed && styles.controlPressed]}
-          >
-            <Text style={styles.skipText}>{t('swipe.skip')}</Text>
-          </Pressable>
+          {/* A gift card has only two actions — no skip. */}
+          {!topIsGift && (
+            <Pressable
+              onPress={() => triggerSwipe('skip')}
+              accessibilityLabel={t('swipe.skip')}
+              style={({ pressed }) => [styles.skipControl, pressed && styles.controlPressed]}
+            >
+              <Text style={styles.skipText}>{t('swipe.skip')}</Text>
+            </Pressable>
+          )}
           <Pressable
             onPress={() => triggerSwipe('like')}
-            accessibilityLabel={t('swipe.like')}
+            accessibilityLabel={t(topIsGift ? 'swipe.giftClaim' : 'swipe.like')}
             style={({ pressed }) => [
               styles.control,
-              styles.controlLike,
+              topIsGift ? styles.controlGift : styles.controlLike,
               pressed && styles.controlPressed,
             ]}
           >
-            <Ionicons name="heart" size={24} color={colors.success} />
+            <Ionicons
+              name={topIsGift ? 'gift' : 'heart'}
+              size={24}
+              color={topIsGift ? colors.primary : colors.success}
+            />
           </Pressable>
         </View>
 
         {/* Description overlay — a lightweight bottom sheet inside the card
             area. The backdrop Pressable swallows every touch, so the deck
             cannot be dragged while reading (shouldDrag/swipe also guard). */}
-        {infoOpen && (!!top.description || (top.description_items?.length ?? 0) > 0) && (
+        {!topIsGift && infoOpen && (!!top.description || (top.description_items?.length ?? 0) > 0) && (
           <View style={styles.infoOverlay}>
             <Pressable
               style={StyleSheet.absoluteFill}
@@ -1070,6 +1135,57 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.surfaceLow,
+  },
+  // Gift card face — see GiftFace above. No photo, so the panel is a flat
+  // warm surface with a brand-accent border instead of a scrim.
+  giftFace: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: colors.primary + '40',
+    borderRadius: borderRadius.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  giftContent: {
+    alignItems: 'center',
+    paddingHorizontal: spacing.xl,
+    gap: spacing.sm,
+  },
+  giftIconWrap: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: colors.primary + '1a',
+    borderWidth: 1,
+    borderColor: colors.primary + '40',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.xs,
+  },
+  giftTitle: {
+    fontFamily: fonts.headingBold,
+    fontSize: 24,
+    lineHeight: 30,
+    letterSpacing: 0.4,
+    color: colors.text,
+    textAlign: 'center',
+  },
+  giftBody: {
+    fontFamily: fonts.serif,
+    fontSize: 16,
+    lineHeight: 23,
+    color: colors.textMuted,
+    textAlign: 'center',
+  },
+  giftTermsLink: {
+    marginTop: spacing.sm,
+  },
+  giftTermsLinkText: {
+    fontFamily: fonts.heading,
+    fontSize: 12,
+    letterSpacing: 0.5,
+    textDecorationLine: 'underline',
+    color: colors.primary,
   },
   topScrim: {
     position: 'absolute',
@@ -1282,6 +1398,9 @@ const styles = StyleSheet.create({
   },
   controlLike: {
     borderColor: colors.success + '88',
+  },
+  controlGift: {
+    borderColor: colors.primary + '88',
   },
   skipControl: {
     paddingHorizontal: spacing.md,

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Animated,
   Image,
   LayoutChangeEvent,
   Linking,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -11,6 +14,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { useLanguage } from '../../../src/context/LanguageContext';
@@ -31,13 +35,17 @@ import {
   priceLabel,
   shareBeer,
 } from '../../../src/components/BierhoppenCard';
+import { ApiError } from '../../../src/api/client';
 import {
+  DeckGift,
   getCachedDeck,
   getLikedCartLink,
   getSwipeDeck,
+  giftToStackCard,
   isDeckEnabled,
   patchCachedDeck,
   recordSwipe,
+  respondGift,
   SwipeCard,
   SwipeDeck,
   SwipeVerdict,
@@ -60,6 +68,18 @@ import { IMAGE_WIDTH, shopifyImage } from '../../../src/utils/shopifyImage';
 
 /** Card images kept warm ahead of the one on screen. */
 const PREFETCH_AHEAD = 4;
+
+/**
+ * What the gift reveal modal shows. `null` = closed. The claim response
+ * tells us which of `points`/`code`/`depleted` applies; `loading` covers
+ * the gap between the swipe committing and that response landing.
+ */
+type GiftRevealState =
+  | { kind: 'loading' }
+  | { kind: 'points'; points: number }
+  | { kind: 'code'; code: string; expiresAt: string | null; cartUrl: string | null }
+  | { kind: 'depleted' }
+  | null;
 
 /** Same beers in the same order — i.e. nothing worth re-rendering. */
 function sameCards(a: SwipeCard[], b: SwipeCard[]): boolean {
@@ -126,6 +146,18 @@ export default function BierhoppenScreen() {
   const [favoriteIds, setFavoriteIds] = useState<Map<string, number>>(new Map());
   const [busyFavorites, setBusyFavorites] = useState<Set<string>>(new Set());
 
+  // Today's gift offer (null = none). Kept entirely separate from `cards` —
+  // the beer deck's progress teller/remaining/swiped_today and recordSwipe
+  // must never know the gift card exists; it is spliced into the rendered
+  // stack only, via `displayCards` below.
+  const [giftOffer, setGiftOffer] = useState<DeckGift | null>(cached?.gift ?? null);
+  // Optimistic "already handled this session" flag: flipped the instant the
+  // member swipes the gift card, before the respond POST resolves, so the
+  // card never flashes back into the stack for one re-render. Reset to
+  // false only when a claim's mint fails — see claimGift below.
+  const [giftHidden, setGiftHidden] = useState(false);
+  const [giftReveal, setGiftReveal] = useState<GiftRevealState>(null);
+
   // Number of swipe POSTs still in flight. A focus refresh while one is open
   // would serve stale server state and resurrect a card the member just
   // handled, so the refresh waits.
@@ -163,7 +195,26 @@ export default function BierhoppenScreen() {
     if (!selectionTouched.current) {
       setSelected(new Set(deck.liked_today.map((card) => card.product_id)));
     }
+    setGiftOffer(deck.gift ?? null);
   }, []);
+
+  // The stack actually renders this: the beer deck plus the gift offer
+  // spliced in at its position (clamped to however many beer cards are
+  // actually left, so a late-arriving position never falls off the end).
+  // `cards` itself — and everything derived from it (remaining,
+  // swiped_today, recordSwipe) — never changes because of this.
+  const displayCards = useMemo(() => {
+    if (!giftOffer || giftOffer.status !== 'offered' || giftHidden) return cards;
+    // `position` is an index into the FULL deck, but `cards` holds only the
+    // remaining (unswiped) ones — without subtracting the already-swiped
+    // count the gift keeps "running away" ahead of the shrinking stack and
+    // only ever surfaces as the very last card.
+    const swipedSoFar = Math.max(deckSize - cards.length, 0);
+    const index = Math.min(Math.max(giftOffer.position - swipedSoFar, 0), cards.length);
+    const next = cards.slice();
+    next.splice(index, 0, giftToStackCard(giftOffer));
+    return next;
+  }, [cards, giftOffer, giftHidden, deckSize]);
 
   const loadFavorites = useCallback(async () => {
     try {
@@ -217,6 +268,10 @@ export default function BierhoppenScreen() {
   }, [cards]);
 
   function handleVerdict(card: SwipeCard, verdict: SwipeVerdict) {
+    if (card._gift) {
+      handleGiftVerdict(card._gift, verdict);
+      return;
+    }
     setCards((prev) => prev.filter((item) => item.product_id !== card.product_id));
     setSwipedToday((count) => count + 1);
     if (verdict === 'like') {
@@ -281,6 +336,72 @@ export default function BierhoppenScreen() {
       .finally(() => {
         pending.current = Math.max(0, pending.current - 1);
       });
+  }
+
+  /**
+   * Right/like = claim, left/dislike = decline — the exact same verdicts a
+   * beer card gets, reusing the stack's gesture machinery untouched. `skip`
+   * is unreachable here (the skip button is hidden for a gift card) but is
+   * folded into decline defensively so the card can never get stuck.
+   */
+  function handleGiftVerdict(gift: DeckGift, verdict: SwipeVerdict) {
+    // Hide immediately — the card has already flown off screen by the time
+    // this fires, this just keeps it from reappearing on the next render.
+    setGiftHidden(true);
+    if (verdict === 'like') {
+      claimGift(gift);
+    } else {
+      declineGift(gift);
+    }
+  }
+
+  function declineGift(gift: DeckGift) {
+    // Fire-and-forget: the card is already gone and stays gone even if this
+    // fails — a background deck reconcile will pick up whatever the server
+    // ends up deciding, and a decline is low-stakes enough not to retry.
+    respondGift(gift.gift_id, 'decline')
+      .then(({ gift: resolved }) => {
+        setGiftOffer(resolved);
+        patchCachedDeck((deck) => ({ ...deck, gift: resolved }));
+      })
+      .catch((err) => {
+        console.log('[Bierhoppen] Gift decline error:', err);
+      });
+  }
+
+  async function claimGift(gift: DeckGift) {
+    setGiftReveal({ kind: 'loading' });
+    try {
+      const { gift: resolved } = await respondGift(gift.gift_id, 'claim');
+      setGiftOffer(resolved);
+      patchCachedDeck((deck) => ({ ...deck, gift: resolved }));
+      if (resolved.status === 'depleted') {
+        setGiftReveal({ kind: 'depleted' });
+      } else if (resolved.claim?.discount_code) {
+        setGiftReveal({
+          kind: 'code',
+          code: resolved.claim.discount_code,
+          expiresAt: resolved.claim.expires_at,
+          cartUrl: resolved.claim.cart_url,
+        });
+      } else if (resolved.claim?.points_awarded) {
+        setGiftReveal({ kind: 'points', points: resolved.claim.points_awarded });
+      } else {
+        // Claimed with nothing to show it for — shouldn't happen per the
+        // contract, but never leave the loading modal hanging regardless.
+        setGiftReveal(null);
+      }
+    } catch (err) {
+      console.log('[Bierhoppen] Gift claim error:', err);
+      setGiftReveal(null);
+      // The award stays 'offered' server-side on a failed mint (502) or any
+      // other failure, so give the card back rather than lose the gift for
+      // the day — `giftOffer` was never changed, only `giftHidden` needs
+      // clearing for it to reappear via `displayCards`.
+      setGiftHidden(false);
+      const mintFailed = err instanceof ApiError && err.status === 502;
+      showToast(t(mintFailed ? 'swipe.giftMintFailed' : 'swipe.giftClaimFailed'), 'error');
+    }
   }
 
   async function toggleFavorite(card: SwipeCard) {
@@ -401,8 +522,11 @@ export default function BierhoppenScreen() {
   }
 
   // ---- Recap (deck finished) ---------------------------------------------
+  // Gated on `displayCards`, not `cards`: a gift offered at (or past) the
+  // very end of the deck must still get its own turn in the stack before
+  // the recap shows, even once every beer card is gone.
 
-  if (cards.length === 0) {
+  if (displayCards.length === 0) {
     const hasLikes = likedToday.length > 0;
     const selectedCount = likedToday.filter(
       (card) => card.cart_url && selected.has(card.product_id)
@@ -517,6 +641,7 @@ export default function BierhoppenScreen() {
         </Pressable>
 
         <Text style={styles.tomorrow}>{t('swipe.seeYouTomorrow')}</Text>
+        <GiftRevealModal state={giftReveal} onClose={() => setGiftReveal(null)} language={language} />
       </Screen>
     );
   }
@@ -554,7 +679,7 @@ export default function BierhoppenScreen() {
       <View ref={stackWrapRef} style={styles.stackWrap} onLayout={handleStackWrapLayout}>
         <BierhoppenCardStack
           ref={stackRef}
-          cards={cards}
+          cards={displayCards}
           onVerdict={handleVerdict}
           favoriteIds={new Set(favoriteIds.keys())}
           busyFavoriteIds={busyFavorites}
@@ -572,9 +697,235 @@ export default function BierhoppenScreen() {
           drag hint only shows before the member's very first swipe of the
           day — after that the line's space goes to the photo. */}
       {swipedToday === 0 && <Text style={styles.hint}>{t('swipe.hint')}</Text>}
+      <GiftRevealModal state={giftReveal} onClose={() => setGiftReveal(null)} language={language} />
     </Screen>
   );
 }
+
+/**
+ * The post-claim reveal. A plain RN `Modal` (same idiom as the image
+ * overlay on the Loyalty screen) with a small spring/fade pop on open —
+ * deliberately not the livestream raffle's confetti reel, this is a single
+ * gift, not a draw. `onClose` only ever matters for the 'points'/'code'/
+ * 'depleted' branches; 'loading' has no dismiss (the request is already in
+ * flight).
+ */
+function GiftRevealModal({
+  state,
+  onClose,
+  language,
+}: {
+  state: GiftRevealState;
+  onClose: () => void;
+  language: string;
+}) {
+  const scale = useRef(new Animated.Value(0.85)).current;
+  const opacity = useRef(new Animated.Value(0)).current;
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!state) return;
+    scale.setValue(0.85);
+    opacity.setValue(0);
+    Animated.parallel([
+      Animated.spring(scale, { toValue: 1, friction: 7, tension: 80, useNativeDriver: true }),
+      Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true }),
+    ]).start();
+  }, [state?.kind, opacity, scale]);
+
+  if (!state) return null;
+
+  async function copyCode(code: string) {
+    await Clipboard.setStringAsync(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
+
+  function openCartUrl(url: string) {
+    Linking.openURL(url).catch((err) => console.log('[Bierhoppen] Gift cart link error:', err));
+  }
+
+  function formatExpiry(iso: string): string {
+    const locale = language === 'nl' ? 'nl-NL' : 'en-US';
+    return new Date(iso).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+      <View style={modalStyles.backdrop}>
+        <Animated.View style={[modalStyles.card, { opacity, transform: [{ scale }] }]}>
+          {state.kind === 'loading' && (
+            <>
+              <ActivityIndicator size="large" color={colors.primary} />
+              <Text style={modalStyles.loadingText}>{t('swipe.giftLoading')}</Text>
+            </>
+          )}
+
+          {state.kind === 'points' && (
+            <>
+              <View style={modalStyles.iconWrap}>
+                <Ionicons name="gift" size={40} color={colors.primary} />
+              </View>
+              <Text style={modalStyles.title}>
+                {t('swipe.giftRevealPointsTitle', { count: state.points })}
+              </Text>
+              <Text style={modalStyles.body}>{t('swipe.giftRevealPointsBody')}</Text>
+              <Button
+                label={t('swipe.giftRevealClose')}
+                onPress={onClose}
+                style={modalStyles.closeButton}
+              />
+            </>
+          )}
+
+          {state.kind === 'code' && (
+            <>
+              <View style={modalStyles.iconWrap}>
+                <Ionicons name="gift" size={40} color={colors.primary} />
+              </View>
+              <Text style={modalStyles.title}>{t('swipe.giftRevealCodeTitle')}</Text>
+              <Pressable
+                style={modalStyles.codeBox}
+                onPress={() => copyCode(state.code)}
+                accessibilityLabel={t('loyalty.tapToCopy')}
+              >
+                <Text style={modalStyles.code}>{state.code}</Text>
+                <Text style={modalStyles.copyHint}>
+                  {copied ? t('loyalty.copiedToClipboard') : t('loyalty.tapToCopy')}
+                </Text>
+              </Pressable>
+              {!!state.expiresAt && (
+                <Text style={modalStyles.expiry}>
+                  {t('loyalty.expires')}: {formatExpiry(state.expiresAt)}
+                </Text>
+              )}
+              {!!state.cartUrl && (
+                <Button
+                  label={t('swipe.giftRedeem')}
+                  icon="cart"
+                  onPress={() => openCartUrl(state.cartUrl!)}
+                  style={modalStyles.closeButton}
+                />
+              )}
+              <Text style={modalStyles.note}>{t('swipe.giftRevealCodeNote')}</Text>
+              <Pressable onPress={onClose} hitSlop={8} style={modalStyles.dismiss}>
+                <Text style={modalStyles.dismissText}>{t('swipe.giftRevealClose')}</Text>
+              </Pressable>
+            </>
+          )}
+
+          {state.kind === 'depleted' && (
+            <>
+              <View style={modalStyles.iconWrap}>
+                <Ionicons name="heart-dislike-outline" size={36} color={colors.textMuted} />
+              </View>
+              <Text style={modalStyles.title}>{t('swipe.giftRevealDepletedTitle')}</Text>
+              <Text style={modalStyles.body}>{t('swipe.giftRevealDepletedBody')}</Text>
+              <Button
+                label={t('swipe.giftRevealClose')}
+                onPress={onClose}
+                style={modalStyles.closeButton}
+              />
+            </>
+          )}
+        </Animated.View>
+      </View>
+    </Modal>
+  );
+}
+
+const modalStyles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(12, 10, 8, 0.7)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  card: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: colors.surfaceHigh,
+    borderRadius: borderRadius.xl,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    padding: spacing.lg,
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  iconWrap: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: colors.primary + '1a',
+    borderWidth: 1,
+    borderColor: colors.primary + '40',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.xs,
+  },
+  loadingText: {
+    fontFamily: fonts.serif,
+    fontSize: 15,
+    color: colors.textMuted,
+    marginTop: spacing.sm,
+  },
+  title: {
+    ...type.title,
+    textAlign: 'center',
+  },
+  body: {
+    fontFamily: fonts.serif,
+    fontSize: 15,
+    lineHeight: 22,
+    color: colors.textMuted,
+    textAlign: 'center',
+  },
+  closeButton: {
+    marginTop: spacing.sm,
+    alignSelf: 'stretch',
+  },
+  codeBox: {
+    alignSelf: 'stretch',
+    backgroundColor: colors.primary + '15',
+    borderRadius: borderRadius.sm,
+    padding: spacing.md,
+    alignItems: 'center',
+    gap: 4,
+  },
+  code: {
+    fontSize: 20,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: colors.primary,
+    fontFamily: 'monospace',
+  },
+  copyHint: {
+    fontSize: 11,
+    color: colors.textMuted,
+  },
+  expiry: {
+    fontSize: 12,
+    color: colors.warning,
+  },
+  note: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textMuted,
+    textAlign: 'center',
+    marginTop: spacing.xs,
+  },
+  dismiss: {
+    paddingVertical: spacing.sm,
+  },
+  dismissText: {
+    fontFamily: fonts.heading,
+    fontSize: 13,
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+    color: colors.textMuted,
+  },
+});
 
 const styles = StyleSheet.create({
   loadingWrap: {

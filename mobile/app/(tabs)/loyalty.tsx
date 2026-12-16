@@ -42,6 +42,7 @@ import {
   PointsRule,
   Redemption,
   BirthdayReward,
+  GiftAward,
 } from '../../src/api/loyalty';
 import { colors, spacing, borderRadius, fonts, type } from '../../src/theme/colors';
 import { CardGrid, ContentColumn, useToast } from '../../src/components/ui';
@@ -68,6 +69,7 @@ export default function LoyaltyScreen() {
   const [transactions, setTransactions] = useState<PointsTransaction[]>([]);
   const [redemptions, setRedemptions] = useState<Redemption[]>([]);
   const [birthdayRewards, setBirthdayRewards] = useState<BirthdayReward[]>([]);
+  const [giftAwards, setGiftAwards] = useState<GiftAward[]>([]);
   const [raffleHistoryCount, setRaffleHistoryCount] = useState(0);
   const [rules, setRules] = useState<PointsRule[]>([]);
   const [showEarnInfo, setShowEarnInfo] = useState(false);
@@ -99,6 +101,7 @@ export default function LoyaltyScreen() {
       setTransactions(transactionsData);
       setRedemptions(codesData.redemptions);
       setBirthdayRewards(codesData.birthday_rewards);
+      setGiftAwards(codesData.gift_awards);
       setRules(rulesData);
 
       // Default all categories to collapsed on first load
@@ -183,6 +186,21 @@ export default function LoyaltyScreen() {
 
   /** "€10 korting" / "15% off" — built here so the offer follows the UI language. */
   function offerLabel(gift: BirthdayReward): string {
+    if (!gift.discount_value) return '';
+    const value = parseFloat(gift.discount_value);
+    if (Number.isNaN(value)) return '';
+    const amount = Number.isInteger(value) ? String(value) : value.toFixed(2);
+    const prefix = gift.discount_type === 'percentage' ? `${amount}%` : `€${amount}`;
+    return `${prefix} ${t('loyalty.offerOff')}`;
+  }
+
+  /**
+   * Same idea as `offerLabel` above, but a Bierhoppen gift's discount_type
+   * also covers free_shipping/free_product (a birthday gift never does).
+   */
+  function giftOfferLabel(gift: GiftAward): string {
+    if (gift.discount_type === 'free_shipping') return t('loyalty.giftFreeShipping');
+    if (gift.discount_type === 'free_product') return t('loyalty.giftFreeProduct');
     if (!gift.discount_value) return '';
     const value = parseFloat(gift.discount_value);
     if (Number.isNaN(value)) return '';
@@ -718,11 +736,70 @@ export default function LoyaltyScreen() {
           </View>
         ))}
 
+        {/* Bierhoppen gifts: claimed from the daily swipe deck, not tied to
+            a calendar event like the birthday gift above. */}
+        {activeTab === 'redemptions' && giftAwards.length > 0 && (
+          <Text style={styles.giftsSectionTitle}>{t('loyalty.giftsTitle')}</Text>
+        )}
+        {activeTab === 'redemptions' && giftAwards.map((gift) => (
+          <View
+            key={`giftaward-${gift.id}`}
+            style={[styles.redemptionCard, styles.giftAwardCard, gift.expired && styles.birthdayCardExpired]}
+          >
+            <View style={styles.redemptionInfo}>
+              <View style={styles.birthdayTitleRow}>
+                <Ionicons name="gift" size={18} color={gift.expired ? colors.textMuted : colors.primary} />
+                <Text style={styles.redemptionName}>{gift.gift_name}</Text>
+              </View>
+              {giftOfferLabel(gift) ? (
+                <Text style={styles.birthdayOffer}>{giftOfferLabel(gift)}</Text>
+              ) : null}
+              {gift.code_expires_at ? (
+                <Text style={gift.expired ? styles.redemptionDate : styles.redemptionExpires}>
+                  {gift.expired ? t('loyalty.expiredOn') : t('loyalty.expires')}: {formatDate(gift.code_expires_at)}
+                </Text>
+              ) : null}
+            </View>
+            <TouchableOpacity
+              style={styles.codeContainer}
+              onPress={() => copyToClipboard(gift.discount_code)}
+              activeOpacity={0.7}
+            >
+              <View style={styles.codeLeft}>
+                <Text style={styles.discountCode}>{gift.discount_code}</Text>
+                <Text style={styles.copyHint}>
+                  {copiedCode === gift.discount_code ? t('loyalty.copiedToClipboard') : t('loyalty.tapToCopy')}
+                </Text>
+              </View>
+              <View style={styles.codeRight}>
+                <Ionicons
+                  name={copiedCode === gift.discount_code ? 'checkmark-circle' : 'copy-outline'}
+                  size={20}
+                  color={copiedCode === gift.discount_code ? colors.success : colors.primary}
+                />
+                <Text style={[styles.codeStatus, gift.expired && styles.codeUsed]}>
+                  {gift.expired ? t('loyalty.codeExpired') : t('loyalty.codeValid')}
+                </Text>
+              </View>
+            </TouchableOpacity>
+            {gift.cart_url && !gift.expired ? (
+              <TouchableOpacity
+                style={styles.birthdayRedeem}
+                onPress={() => openUrl(gift.cart_url!)}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="cart-outline" size={16} color={colors.background} />
+                <Text style={styles.birthdayRedeemText}>{t('loyalty.redeemCode')}</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ))}
+
         {activeTab === 'redemptions' && (
           redemptions.length === 0 ? (
             // With gifts and draw history below, "no codes" would read oddly
             // next to a real code — those rows carry the tab on their own.
-            raffleHistoryCount > 0 || birthdayRewards.length > 0 ? null : (
+            raffleHistoryCount > 0 || birthdayRewards.length > 0 || giftAwards.length > 0 ? null : (
               <View style={styles.emptyState}>
                 <Ionicons name="ticket-outline" size={48} color={colors.textMuted} />
                 <Text style={styles.emptyText}>{t('loyalty.noCodes')}</Text>
@@ -1327,6 +1404,17 @@ const styles = StyleSheet.create({
   },
   codeUsed: {
     color: colors.textMuted,
+  },
+  giftsSectionTitle: {
+    fontFamily: fonts.heading,
+    fontSize: 13,
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    color: colors.textMuted,
+    marginBottom: spacing.sm,
+  },
+  giftAwardCard: {
+    borderColor: colors.primary + '55',
   },
   birthdayCard: {
     borderColor: colors.primary + '55',

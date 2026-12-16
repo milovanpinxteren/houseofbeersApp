@@ -98,9 +98,26 @@ export interface BirthdayReward {
   redeemed_at: string | null;
 }
 
+/** A claimed Bierhoppen deck gift that carries a discount code (Codes tab). */
+export interface GiftAward {
+  id: number;
+  /** Display name authored on the gift, already localized by staff. */
+  gift_name: string;
+  discount_code: string;
+  /** Storefront link that applies the code; null if none could be built. */
+  cart_url: string | null;
+  /** 'fixed_amount' | 'percentage' | ... — mirrors the gift's discount config. */
+  discount_type: string;
+  discount_value: string | null;
+  code_expires_at: string | null;
+  expired: boolean;
+}
+
 export interface CodesResponse {
   redemptions: Redemption[];
   birthday_rewards: BirthdayReward[];
+  /** Claimed Bierhoppen gift codes, newest first. Optional: absent on older backends. */
+  gift_awards: GiftAward[];
 }
 
 export interface RedeemResult {
@@ -159,6 +176,7 @@ export async function getCodes(): Promise<CodesResponse> {
   return {
     redemptions: response.redemptions ?? [],
     birthday_rewards: response.birthday_rewards ?? [],
+    gift_awards: response.gift_awards ?? [],
   };
 }
 

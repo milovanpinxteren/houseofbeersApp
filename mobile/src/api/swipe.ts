@@ -51,6 +51,75 @@ export interface SwipeCard {
   is_favorite: boolean;
   country: string | null;
   volume: string | null;
+  /**
+   * CLIENT-ONLY marker. Set exclusively by `giftToStackCard` below on the
+   * synthetic card the Bierhoppen screen splices into the stack to
+   * represent an offered gift — never present on a real card from the
+   * backend. Every renderer that needs to tell a gift card from a beer card
+   * checks this field.
+   */
+  _gift?: DeckGift;
+}
+
+/**
+ * A Bierhoppen deck gift — the FROZEN shape returned both on the deck GET
+ * response (`gift`) and `POST /recommendations/swipe/gift/respond/`. See
+ * `backend/recommendations/views_swipe.py` `_serialize_gift`. `null` means
+ * no gift was offered in today's deck.
+ */
+export type GiftType = 'points' | 'discount_code' | 'free_product';
+export type GiftStatus = 'offered' | 'claimed' | 'declined' | 'depleted';
+
+export interface DeckGiftClaim {
+  points_awarded: number | null;
+  discount_code: string | null;
+  cart_url: string | null;
+  expires_at: string | null;
+}
+
+export interface DeckGift {
+  gift_id: number;
+  title: string;
+  body: string;
+  gift_type: GiftType;
+  /** Only set when `gift_type === 'points'`. */
+  points: number | null;
+  terms_url: string | null;
+  /** Where among the remaining cards the gift should sit, 0-based. */
+  position: number;
+  status: GiftStatus;
+  /** Set once `status === 'claimed'`. */
+  claim: DeckGiftClaim | null;
+}
+
+/**
+ * Wrap a gift offer as a `SwipeCard`-shaped stub so it can ride the exact
+ * same stack/gesture machinery (drag, fling, verdict flash) as a real beer
+ * card. `_gift` is the discriminator every renderer checks; every other
+ * field is a harmless placeholder that is never read once `_gift` is set.
+ */
+export function giftToStackCard(gift: DeckGift): SwipeCard {
+  return {
+    product_id: `gift-${gift.gift_id}`,
+    variant_id: '',
+    title: gift.title,
+    vendor: '',
+    style: '',
+    abv: null,
+    untappd_rating: null,
+    untappd_checkins: null,
+    price: null,
+    image_url: '',
+    image_urls: [],
+    description: gift.body,
+    description_items: [],
+    product_url: '',
+    cart_url: null,
+    is_favorite: false,
+    country: null,
+    volume: null,
+    _gift: gift,
+  };
 }
 
 /** Today's deck. `enabled: false` means the kill switch is on. */
@@ -66,6 +135,11 @@ export interface SwipeDeck {
   cards: SwipeCard[];
   /** What the member liked today — the recap list. */
   liked_today: SwipeCard[];
+  /**
+   * Today's gift offer, if any. Optional: absent entirely on older cached
+   * deck payloads written before gifts existed — treat as no gift.
+   */
+  gift?: DeckGift | null;
 }
 
 export interface SwipeDeckDisabled {
@@ -175,6 +249,23 @@ export async function recordSwipe(
   return apiFetch<SwipeResult>('/recommendations/swipe/', {
     method: 'POST',
     body: JSON.stringify({ product_id: productId, verdict }),
+  });
+}
+
+/**
+ * Claim or decline today's gift offer. A 502 (`ApiError.status === 502`,
+ * body `{error: 'mint_failed'}`) means the Shopify code mint failed — the
+ * award stays `offered` server-side so the member may retry; callers branch
+ * on `err.status` rather than parsing the body. A 404 means there was no
+ * offer to respond to.
+ */
+export async function respondGift(
+  giftId: number,
+  verdict: 'claim' | 'decline'
+): Promise<{ gift: DeckGift }> {
+  return apiFetch<{ gift: DeckGift }>('/recommendations/swipe/gift/respond/', {
+    method: 'POST',
+    body: JSON.stringify({ gift_id: giftId, verdict }),
   });
 }
 
