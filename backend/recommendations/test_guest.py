@@ -5,6 +5,7 @@ Same idioms as test_swipe.py: the rich product cache is primed directly
 (never a live Shopify call) and the recommender HTTP call is always mocked.
 """
 
+from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -16,7 +17,8 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from recommendations.models_guest import GuestSession, GuestSwipe
-from recommendations.models_swipe import BeerSwipe, SwipeSettings, UserTasteProfile
+from recommendations.models_swipe import (BeerSwipe, DeckBoost, SwipeSettings,
+                                          UserTasteProfile)
 from recommendations.services import RecommendationAPIError, RecommendationService
 from recommendations.services_guest import EXTEND_BATCH, MAX_GUEST_DECK, MIN_SWIPES_FOR_PACK
 from recommendations.test_swipe import make_product, prime_cache
@@ -171,6 +173,75 @@ class GuestStartTests(GuestTestBase):
         self.client.post('/api/recommendations/guest/start/', {}, format='json')
         event = UsageEvent.objects.get(event_type='bierhoppen_guest_start')
         self.assertIsNone(event.user)
+
+
+class GuestDeckBoostTests(GuestTestBase):
+    """
+    DeckBoost also guarantees a slot in the public guest deck — gated by
+    its own `applies_to_guests` flag. Mirrors DeckBoostTests in
+    test_swipe.py.
+
+    With 40 fixture products over 10 styles and the default
+    `guest_deck_size` (20), cold start's style round-robin deals exactly
+    the best TWO (by id) per style — ranks 0 and 1 — to fill 20 slots.
+    Product `1039` is rank 3 in its style bucket (indices 9/19/29/39 share
+    a style) and is never dealt without a boost; it's used as the "not
+    normally picked" target below.
+    """
+
+    def _make_boost(self, product_id, **kwargs):
+        today = timezone.localdate()
+        kwargs.setdefault('active', True)
+        kwargs.setdefault('start_date', today - timedelta(days=1))
+        kwargs.setdefault('end_date', today + timedelta(days=1))
+        return DeckBoost.objects.create(product_id=str(product_id), **kwargs)
+
+    def test_boost_applying_to_guests_gets_a_guaranteed_slot(self):
+        self._make_boost('1039', applies_to_guests=True)
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        body = response.json()
+        ids = [card['product_id'] for card in body['cards']]
+        self.assertIn('1039', ids)
+        self.assertEqual(len(ids), 20)
+
+        session = GuestSession.objects.get(token=body['token'])
+        item = next(i for i in session.deck_items if i['product_id'] == '1039')
+        self.assertTrue(item.get('boosted'))
+        others = [i for i in session.deck_items if i['product_id'] != '1039']
+        self.assertTrue(all(not i.get('boosted') for i in others))
+
+    def test_boost_not_applying_to_guests_is_skipped(self):
+        self._make_boost('1039', applies_to_guests=False)
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        ids = {card['product_id'] for card in response.json()['cards']}
+        self.assertNotIn('1039', ids)
+
+    def test_boosted_guest_swipe_is_flagged(self):
+        self._make_boost('1039', applies_to_guests=True)
+
+        response = self.client.post('/api/recommendations/guest/start/', {}, format='json')
+        token = response.json()['token']
+        normal_id = next(
+            card['product_id'] for card in response.json()['cards']
+            if card['product_id'] != '1039'
+        )
+
+        self.client.post('/api/recommendations/guest/swipe/', {
+            'token': token, 'product_id': '1039', 'verdict': 'like',
+        }, format='json')
+        self.client.post('/api/recommendations/guest/swipe/', {
+            'token': token, 'product_id': normal_id, 'verdict': 'like',
+        }, format='json')
+
+        session = GuestSession.objects.get(token=token)
+        self.assertTrue(
+            GuestSwipe.objects.get(session=session, product_id='1039').boosted
+        )
+        self.assertFalse(
+            GuestSwipe.objects.get(session=session, product_id=normal_id).boosted
+        )
 
 
 class GuestSwipeTests(GuestTestBase):

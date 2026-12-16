@@ -17,7 +17,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .models import Favorite
-from .models_swipe import BeerSwipe, SwipeDeck, SwipeEvent, SwipeSettings, UserTasteProfile
+from .models_swipe import (BeerSwipe, DeckBoost, SwipeDeck, SwipeEvent,
+                           SwipeSettings, UserTasteProfile)
 
 logger = logging.getLogger(__name__)
 
@@ -617,6 +618,96 @@ def _order_deck(cards, user, date) -> list:
     return _deterministic_shuffle(cards, f"{user.id}:{date.isoformat()}")
 
 
+# Hard cap on how many DeckBoost campaigns can occupy slots in one deck —
+# the feature guarantees a slot, not the whole deck.
+MAX_BOOSTS_PER_DECK = 2
+
+
+def _inject_boosts(picked, pool, boosts, deck_size) -> tuple:
+    """
+    Guarantee a slot for each active `DeckBoost` whose product survives the
+    ALREADY-FILTERED candidate pool `pool` — cooldowns, excluded tags/
+    types/styles, image and judgeable-data requirements, stock, all apply
+    for free because a boost whose product isn't in `pool` is silently
+    skipped here, never force-added.
+
+    Shared by the member deck (`get_or_create_deck`) and the guest funnel
+    (`services_guest.start_guest_session` / `extend_guest_session`). Call
+    this BEFORE the deterministic shuffle (`_order_deck` /
+    `_deterministic_shuffle`) so the boosted card's final position is
+    random, same as any other card.
+
+    Processes `boosts` in the given order (`DeckBoost.active_for()` sorts
+    oldest-first) up to `MAX_BOOSTS_PER_DECK` successfully-injected boosts
+    — a boost whose product isn't in the pool doesn't count against that
+    cap, it's simply absent from this deck.
+
+    For each surviving boost:
+      - already in `picked` -> just flag it (no duplicate slot spent);
+      - room left (`len(picked) < deck_size`) -> append it;
+      - otherwise -> bump the LAST card in `picked` that isn't itself
+        boosted. `picked` is desirability-descending after `_assemble_deck`
+        (exploit/explore/wildcard, scored best-first) so the last card is
+        the weakest — verified by reading `_assemble_deck`'s `add()`
+        order. `_cold_start_pick`'s round-robin-by-style output has no such
+        desirability ordering (it interleaves styles, best-of-each-style
+        first, so the tail is "deepest style rank" rather than "worst
+        card") — replacing its last slot is still acceptable per the spec
+        (an oversized/undersized deck is worse than bumping an arbitrary
+        card), it just isn't guaranteed to bump the *weakest* cold-start
+        card specifically.
+
+    Returns `(new_picked, boosted_ids)` — `boosted_ids` is the set of
+    (string) product ids that ended up boosted in the returned deck, for
+    the caller to flag in the stored item dicts.
+    """
+    if not boosts:
+        return picked, set()
+
+    pool_by_id = {str(p['id']): p for p in pool}
+    picked = list(picked)
+    picked_ids = {str(p['id']): index for index, p in enumerate(picked)}
+    boosted_ids = set()
+
+    injected = 0
+    for boost in boosts:
+        if injected >= MAX_BOOSTS_PER_DECK:
+            break
+        product_id = str(boost.product_id)
+        product = pool_by_id.get(product_id)
+        if product is None:
+            # Not eligible today (filters, cooldown, sold out, ...) — a
+            # boost never bypasses the normal pool.
+            continue
+
+        injected += 1
+        boosted_ids.add(product_id)
+
+        if product_id in picked_ids:
+            continue  # already dealt this deck; just flagged above
+
+        if len(picked) < deck_size:
+            picked_ids[product_id] = len(picked)
+            picked.append(product)
+            continue
+
+        replace_at = None
+        for i in range(len(picked) - 1, -1, -1):
+            if str(picked[i]['id']) not in boosted_ids:
+                replace_at = i
+                break
+        if replace_at is None:
+            # Every slot is already boosted (MAX_BOOSTS_PER_DECK <=
+            # deck_size in practice) — nothing sane left to bump.
+            continue
+
+        del picked_ids[str(picked[replace_at]['id'])]
+        picked[replace_at] = product
+        picked_ids[product_id] = replace_at
+
+    return picked, boosted_ids
+
+
 def get_or_create_deck(user, date=None) -> SwipeDeck:
     """
     Today's deck for this member — generated once and persisted, so a
@@ -653,11 +744,18 @@ def get_or_create_deck(user, date=None) -> SwipeDeck:
         picked = _assemble_deck(pool, taste, cfg.deck_size, user, date,
                                 ceiling, cfg.price_stretch_slots)
 
+    boosts = DeckBoost.active_for(date)
+    picked, boosted_ids = _inject_boosts(picked, pool, boosts, cfg.deck_size)
+
     picked = _order_deck(picked, user, date)
     items = [
         {'product_id': str(product['id']), 'position': index}
         for index, product in enumerate(picked)
     ]
+    if boosted_ids:
+        for item in items:
+            if item['product_id'] in boosted_ids:
+                item['boosted'] = True
 
     deck, _created = SwipeDeck.objects.get_or_create(
         user=user, date=date, defaults={'items': items}
@@ -722,6 +820,10 @@ def record_swipe(user, product_id, verdict, date=None):
     if product_id not in deck.product_ids:
         raise ValueError("Product is not in today's deck")
     position = deck.product_ids.index(product_id)
+    boosted = any(
+        str(item.get('product_id')) == product_id and item.get('boosted')
+        for item in (deck.items or [])
+    )
 
     cached = products_by_id()
     product = cached.get(product_id)
@@ -735,10 +837,12 @@ def record_swipe(user, product_id, verdict, date=None):
                 product_id=product_id,
                 verdict=verdict,
                 deck_date=today,
+                boosted=boosted,
                 **snapshot,
             )
         else:
             swipe.verdict = verdict
+            swipe.boosted = boosted
             for field, value in snapshot.items():
                 setattr(swipe, field, value)
             if swipe.deck_date != today:
@@ -747,14 +851,14 @@ def record_swipe(user, product_id, verdict, date=None):
                 swipe.deck_date = today
             swipe.save()
 
-        _append_event(swipe, verdict, today, SwipeEvent.SOURCE_DECK)
+        _append_event(swipe, verdict, today, SwipeEvent.SOURCE_DECK, boosted=boosted)
 
     remaining, _swiped = deck_state(user, deck, cached)
     completed = _maybe_complete(deck, remaining)
     return len(remaining), completed, position
 
 
-def _append_event(swipe, verdict, deck_date, source):
+def _append_event(swipe, verdict, deck_date, source, boosted=False):
     """Append-only raw history. Never raises into the swipe path."""
     try:
         SwipeEvent.objects.create(
@@ -768,6 +872,7 @@ def _append_event(swipe, verdict, deck_date, source):
             price=swipe.price,
             untappd_rating=swipe.untappd_rating,
             source=source,
+            boosted=boosted,
         )
     except Exception as exc:  # pragma: no cover - log only, never break a swipe
         logger.warning(f"Failed to append SwipeEvent for {swipe.product_id}: {exc}")

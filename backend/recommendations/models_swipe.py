@@ -161,6 +161,13 @@ class BeerSwipe(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     times_swiped = models.PositiveSmallIntegerField(default=1)
+    boosted = models.BooleanField(
+        default=False,
+        help_text="Of de LAATSTE keer dat deze kaart werd geserveerd een "
+                  "actieve DeckBoost was (zie DeckBoost) — gezet bij elk "
+                  "aanmaken/bijwerken van deze rij, zodat de export de "
+                  "exposure-bias kan corrigeren",
+    )
 
     class Meta:
         db_table = 'recommendations_beer_swipe'
@@ -254,6 +261,12 @@ class SwipeEvent(models.Model):
     price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     untappd_rating = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_DECK)
+    boosted = models.BooleanField(
+        default=False,
+        help_text="Of de kaart die bij deze actie hoorde een actieve "
+                  "DeckBoost-plek was. Onveranderlijk — een vastlegging van "
+                  "de situatie op het moment van deze actie.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -344,3 +357,77 @@ class UserTasteProfile(models.Model):
             f"{self.user.email}: {self.total_likes} likes / "
             f"{self.total_dislikes} dislikes / {self.total_skips} skips"
         )
+
+
+class DeckBoost(models.Model):
+    """
+    "Mart heeft een nieuw bier met goede marge" — an admin-defined campaign
+    that pushes one product into members' and guests' swipe decks for a
+    period.
+
+    v1 is GUARANTEED-SLOT only: while a boost is active, the product gets a
+    slot in each newly built deck, at a random position (deck assembly
+    happens BEFORE the deterministic shuffle in `services_swipe._order_deck`
+    / `_deterministic_shuffle`, so a boosted card lands wherever that
+    shuffle puts it — same as any other card, no special positioning code).
+    See `services_swipe._inject_boosts()` for the injection logic.
+
+    The normal eligibility filters are NEVER bypassed: a boost whose
+    product has no stock/photo, carries an excluded tag/type/style, or was
+    already swiped by this member, is silently skipped for that deck —
+    "geen voorraad/foto/uitgesloten stijl = geen boost". Because a swiped
+    product is excluded from future decks by the existing cooldown logic,
+    each member sees a boosted card at most ~once per cooldown window —
+    that is intended, not a bug.
+    """
+
+    product_id = models.CharField(
+        max_length=50,
+        help_text="Shopify product-id van het bier dat geboost wordt",
+    )
+    label = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text="Interne naam voor dit boost, bijv. \"Mart's nieuwe IPA\" "
+                  "— alleen zichtbaar in de admin, nooit aan de klant",
+    )
+    start_date = models.DateField(
+        help_text="Eerste dag dat dit product een gegarandeerde plek in de deck krijgt",
+    )
+    end_date = models.DateField(
+        help_text="Laatste dag dat dit product een gegarandeerde plek krijgt (inclusief)",
+    )
+    active = models.BooleanField(
+        default=True,
+        help_text="Uitzetten stopt de boost direct, ook binnen het ingestelde "
+                  "datumvenster",
+    )
+    applies_to_guests = models.BooleanField(
+        default=True,
+        help_text="Ook een gegarandeerde plek geven in de publieke gast-deck "
+                  "(anonieme bezoekers, geen account)",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'recommendations_deck_boost'
+        ordering = ['-start_date', 'id']
+        verbose_name = 'Bierhoppen boost'
+        verbose_name_plural = 'Bierhoppen boosts'
+
+    def __str__(self):
+        state = 'actief' if self.active else 'uit'
+        return f"{self.label or self.product_id} ({state}, {self.start_date}–{self.end_date})"
+
+    @classmethod
+    def active_for(cls, date):
+        """
+        Active boosts whose inclusive window contains `date`, ordered by id
+        (oldest-created boost first — gives longest-running campaigns
+        injection priority when `_inject_boosts`'s MAX_BOOSTS_PER_DECK caps
+        how many fit in one deck).
+        """
+        return cls.objects.filter(
+            active=True, start_date__lte=date, end_date__gte=date
+        ).order_by('id')

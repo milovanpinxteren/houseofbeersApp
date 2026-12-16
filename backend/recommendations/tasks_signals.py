@@ -39,6 +39,7 @@ def _member_signal(row: BeerSwipe) -> dict:
         'price': str(row.price) if row.price is not None else None,
         'source': 'member',
         'swiped_at': row.updated_at.isoformat(),
+        'boosted': bool(row.boosted),
     }
 
 
@@ -51,6 +52,7 @@ def _guest_signal(row: GuestSwipe) -> dict:
         'price': str(row.price) if row.price is not None else None,
         'source': 'guest',
         'swiped_at': row.updated_at.isoformat(),
+        'boosted': bool(row.boosted),
     }
 
 

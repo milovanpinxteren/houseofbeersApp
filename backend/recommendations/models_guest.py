@@ -98,6 +98,11 @@ class GuestSwipe(models.Model):
     untappd_rating = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     abv = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True)
     style = models.CharField(max_length=100, blank=True)
+    boosted = models.BooleanField(
+        default=False,
+        help_text="Of de LAATSTE keer dat deze kaart werd geserveerd een "
+                  "actieve DeckBoost was — mirrors BeerSwipe.boosted",
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

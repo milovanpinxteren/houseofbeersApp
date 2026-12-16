@@ -1,7 +1,7 @@
 from django.contrib import admin
 from .models import (UntappdProfile, Favorite, SwipeSettings, BeerSwipe,
                      SwipeEvent, SwipeDeck, UserTasteProfile,
-                     GuestSession, GuestSwipe)
+                     GuestSession, GuestSwipe, DeckBoost)
 
 
 @admin.register(UntappdProfile)
@@ -63,8 +63,8 @@ class SwipeSettingsAdmin(admin.ModelAdmin):
 class BeerSwipeAdmin(admin.ModelAdmin):
     """Latest verdict per (user, product). Read-only."""
     list_display = ['user', 'title', 'verdict', 'style', 'deck_date',
-                    'times_swiped', 'updated_at']
-    list_filter = ['verdict', 'deck_date']
+                    'times_swiped', 'boosted', 'updated_at']
+    list_filter = ['verdict', 'boosted', 'deck_date']
     search_fields = ['user__email', 'title']
     ordering = ['-updated_at']
 
@@ -82,8 +82,8 @@ class BeerSwipeAdmin(admin.ModelAdmin):
 class SwipeEventAdmin(admin.ModelAdmin):
     """Append-only raw swipe history. Read-only."""
     list_display = ['user', 'product_id', 'verdict', 'source', 'style',
-                    'deck_date', 'created_at']
-    list_filter = ['verdict', 'source', 'deck_date']
+                    'deck_date', 'boosted', 'created_at']
+    list_filter = ['verdict', 'source', 'boosted', 'deck_date']
     search_fields = ['user__email', 'product_id', 'style', 'vendor']
     ordering = ['-created_at']
 
@@ -169,8 +169,8 @@ class GuestSessionAdmin(admin.ModelAdmin):
 class GuestSwipeAdmin(admin.ModelAdmin):
     """Latest verdict per (session, product). Read-only."""
     list_display = ['session', 'product_id', 'title', 'verdict', 'style',
-                    'updated_at']
-    list_filter = ['verdict']
+                    'boosted', 'updated_at']
+    list_filter = ['verdict', 'boosted']
     search_fields = ['session__token', 'product_id', 'title']
     ordering = ['-updated_at']
 
@@ -182,3 +182,37 @@ class GuestSwipeAdmin(admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         return [field.name for field in self.model._meta.fields]
+
+
+# --- Bierhoppen DeckBoost ("Mart heeft een nieuw bier met goede marge") ----
+
+@admin.register(DeckBoost)
+class DeckBoostAdmin(admin.ModelAdmin):
+    """Admin-editable campaigns that push one product into decks for a period."""
+    list_display = ['product_id', 'label', 'start_date', 'end_date', 'active',
+                    'applies_to_guests', 'updated_at']
+    list_filter = ['active', 'applies_to_guests']
+    search_fields = ['product_id', 'label']
+    readonly_fields = ['created_at', 'updated_at']
+    ordering = ['-start_date', 'id']
+
+    fieldsets = (
+        (None, {
+            'fields': ('product_id', 'label', 'active'),
+            'description': 'Let op: de normale filters blijven altijd gelden — '
+                           'geen voorraad, geen foto of een uitgesloten tag/'
+                           'type/stijl betekent gewoonweg geen boost die dag.',
+        }),
+        ('Venster', {
+            'fields': ('start_date', 'end_date'),
+            'description': 'Inclusief: het product krijgt een gegarandeerde '
+                           'plek op elke dag in dit bereik, zolang "Active" '
+                           'aan staat.',
+        }),
+        ('Gastfunnel', {
+            'fields': ('applies_to_guests',),
+            'description': 'Ook een gegarandeerde plek geven in de publieke '
+                           '(anonieme) gast-deck.',
+        }),
+        ('Meta', {'fields': ('created_at', 'updated_at'), 'classes': ('collapse',)}),
+    )

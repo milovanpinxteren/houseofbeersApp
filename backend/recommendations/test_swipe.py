@@ -16,8 +16,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from recommendations.models import Favorite
-from recommendations.models_swipe import (BeerSwipe, SwipeDeck, SwipeEvent,
-                                          SwipeSettings, UserTasteProfile)
+from recommendations.models_swipe import (BeerSwipe, DeckBoost, SwipeDeck,
+                                          SwipeEvent, SwipeSettings,
+                                          UserTasteProfile)
 from recommendations import services_swipe
 from recommendations.services_swipe import (RICH_PRODUCT_CACHE_KEY,
                                             CatalogUnavailable,
@@ -279,6 +280,116 @@ class ColdStartPriceTests(SwipeTestBase):
         self.assertNotIn('1003', ids)  # 18.00
         self.assertNotIn('1002', ids)  # 19.00
         self.assertNotIn('1001', ids)  # 20.00 - most expensive, excluded
+
+
+class DeckBoostTests(SwipeTestBase):
+    """
+    DeckBoost — "Mart heeft een nieuw bier met goede marge" — guarantees a
+    slot for a specific product while active, subject to the normal
+    eligibility filters (see `services_swipe._inject_boosts`).
+    """
+
+    def _make_boost(self, product_id, start_offset=-1, end_offset=1, **kwargs):
+        today = timezone.localdate()
+        kwargs.setdefault('active', True)
+        return DeckBoost.objects.create(
+            product_id=str(product_id),
+            start_date=today + timedelta(days=start_offset),
+            end_date=today + timedelta(days=end_offset),
+            **kwargs,
+        )
+
+    def _non_dealt_ids(self, count=1):
+        """Product ids NOT selected by a boost-free cold-start deck — used
+        to prove a boost actually EARNED its slot rather than just
+        happening to be picked anyway."""
+        baseline = get_or_create_deck(self.user).product_ids
+        SwipeDeck.objects.all().delete()
+        candidates = [
+            str(p['id']) for p in self.products if str(p['id']) not in baseline
+        ]
+        self.assertGreaterEqual(len(candidates), count)
+        return candidates[:count]
+
+    def test_active_boost_gets_a_guaranteed_slot(self):
+        boosted_id = self._non_dealt_ids(1)[0]
+        self._make_boost(boosted_id)
+
+        deck = get_or_create_deck(self.user)
+        self.assertIn(boosted_id, deck.product_ids)
+        self.assertEqual(len(deck.product_ids), 15)
+
+        item = next(i for i in deck.items if i['product_id'] == boosted_id)
+        self.assertTrue(item.get('boosted'))
+        others = [i for i in deck.items if i['product_id'] != boosted_id]
+        self.assertTrue(all(not i.get('boosted') for i in others))
+
+    def test_boost_product_not_in_pool_is_silently_skipped(self):
+        boosted_product = self.products[0]
+        boosted_product_id = str(boosted_product['id'])
+        products = list(self.products)
+        # 'presale' is in the default excluded_tags list -> fails the
+        # candidate pool filter, same as an already-swiped product would.
+        products[0] = {**boosted_product, 'tags': ['presale']}
+        prime_cache(products)
+        self._make_boost(boosted_product_id)
+
+        deck = get_or_create_deck(self.user)
+        self.assertNotIn(boosted_product_id, deck.product_ids)
+        self.assertEqual(len(deck.product_ids), 15)
+        self.assertTrue(all(not item.get('boosted') for item in deck.items))
+
+    def test_more_than_cap_boosts_only_two_injected(self):
+        non_dealt = self._non_dealt_ids(3)
+        for product_id in non_dealt:
+            self._make_boost(product_id)
+
+        deck = get_or_create_deck(self.user)
+        boosted_in_deck = {
+            item['product_id'] for item in deck.items if item.get('boosted')
+        }
+        # DeckBoost.active_for() orders oldest-first; the two boosts created
+        # first (lowest id) win the two available slots.
+        self.assertEqual(boosted_in_deck, set(non_dealt[:2]))
+        self.assertEqual(len(deck.product_ids), 15)
+
+    def test_boost_outside_window_is_not_injected(self):
+        boosted_id = self._non_dealt_ids(1)[0]
+        self._make_boost(boosted_id, start_offset=-10, end_offset=-1)  # ended yesterday
+
+        deck = get_or_create_deck(self.user)
+        self.assertNotIn(boosted_id, deck.product_ids)
+
+    def test_inactive_boost_is_not_injected(self):
+        boosted_id = self._non_dealt_ids(1)[0]
+        self._make_boost(boosted_id, active=False)
+
+        deck = get_or_create_deck(self.user)
+        self.assertNotIn(boosted_id, deck.product_ids)
+
+    def test_swiping_boosted_card_flags_beerswipe_and_event(self):
+        boosted_id = self._non_dealt_ids(1)[0]
+        self._make_boost(boosted_id)
+
+        deck = get_or_create_deck(self.user)
+        self.assertIn(boosted_id, deck.product_ids)
+        normal_id = next(pid for pid in deck.product_ids if pid != boosted_id)
+
+        record_swipe(self.user, boosted_id, 'like')
+        record_swipe(self.user, normal_id, 'like')
+
+        self.assertTrue(
+            BeerSwipe.objects.get(user=self.user, product_id=boosted_id).boosted
+        )
+        self.assertFalse(
+            BeerSwipe.objects.get(user=self.user, product_id=normal_id).boosted
+        )
+        self.assertTrue(
+            SwipeEvent.objects.get(user=self.user, product_id=boosted_id).boosted
+        )
+        self.assertFalse(
+            SwipeEvent.objects.get(user=self.user, product_id=normal_id).boosted
+        )
 
 
 class CatalogUnavailableTests(SwipeTestBase):

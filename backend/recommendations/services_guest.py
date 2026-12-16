@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from . import services_swipe
 from .models_guest import GuestSession, GuestSwipe
-from .models_swipe import BeerSwipe
+from .models_swipe import BeerSwipe, DeckBoost
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,14 @@ def start_guest_session(cfg, campaign_code: str = '') -> tuple:
         pool, cfg.guest_deck_size, cfg.coldstart_max_price
     )
 
+    boosts = [
+        boost for boost in DeckBoost.active_for(timezone.localdate())
+        if boost.applies_to_guests
+    ]
+    picked, boosted_ids = services_swipe._inject_boosts(
+        picked, pool, boosts, cfg.guest_deck_size
+    )
+
     token = secrets.token_urlsafe(32)
     ordered = services_swipe._deterministic_shuffle(picked, f"guest:{token}")
 
@@ -115,6 +123,10 @@ def start_guest_session(cfg, campaign_code: str = '') -> tuple:
         {'product_id': str(product['id']), 'position': index}
         for index, product in enumerate(ordered)
     ]
+    if boosted_ids:
+        for item in deck_items:
+            if item['product_id'] in boosted_ids:
+                item['boosted'] = True
 
     session = GuestSession.objects.create(
         token=token, campaign_code=campaign_code or '', deck_items=deck_items,
@@ -177,12 +189,25 @@ def extend_guest_session(session, cfg) -> list:
     else:
         batch = services_swipe._cold_start_pick(pool, EXTEND_BATCH, cfg.coldstart_max_price)
 
+    # `pool` already excludes every product already in the session's deck
+    # (see above), so a boost already dealt earlier this session is simply
+    # not in `pool` here and is silently skipped — no duplicate slot.
+    boosts = [
+        boost for boost in DeckBoost.active_for(timezone.localdate())
+        if boost.applies_to_guests
+    ]
+    batch, boosted_ids = services_swipe._inject_boosts(batch, pool, boosts, EXTEND_BATCH)
+
     ordered = services_swipe._deterministic_shuffle(batch, seed)
 
     new_items = [
         {'product_id': str(product['id']), 'position': current_size + index}
         for index, product in enumerate(ordered)
     ]
+    if boosted_ids:
+        for item in new_items:
+            if item['product_id'] in boosted_ids:
+                item['boosted'] = True
     session.deck_items = (session.deck_items or []) + new_items
     session.save(update_fields=['deck_items'])
 
@@ -206,13 +231,18 @@ def record_guest_swipe(session, product_id, verdict):
     if product_id not in session.product_ids:
         raise ValueError("Product is not in this session's deck")
 
+    boosted = any(
+        str(item.get('product_id')) == product_id and item.get('boosted')
+        for item in (session.deck_items or [])
+    )
+
     cached = services_swipe.products_by_id()
     product = cached.get(product_id)
     snapshot = services_swipe._snapshot_from_product(product) if product else {}
 
     GuestSwipe.objects.update_or_create(
         session=session, product_id=product_id,
-        defaults={'verdict': verdict, **snapshot},
+        defaults={'verdict': verdict, 'boosted': boosted, **snapshot},
     )
 
     deck_ids = session.product_ids
@@ -272,6 +302,7 @@ def claim_guest_session(user, session) -> int:
                 'abv': swipe.abv,
                 'style': swipe.style,
                 'deck_date': today,
+                'boosted': swipe.boosted,
             },
         )
         imported += 1

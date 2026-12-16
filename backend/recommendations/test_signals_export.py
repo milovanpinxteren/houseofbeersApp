@@ -30,11 +30,11 @@ def _make_member(email, shopify_customer_id=''):
 
 
 def _make_beer_swipe(user, product_id, verdict=BeerSwipe.VERDICT_LIKE,
-                      price='6.50', updated_at=None):
+                      price='6.50', updated_at=None, boosted=False):
     swipe = BeerSwipe.objects.create(
         user=user, product_id=product_id, verdict=verdict,
         price=Decimal(price) if price is not None else None,
-        deck_date=timezone.localdate(),
+        deck_date=timezone.localdate(), boosted=boosted,
     )
     if updated_at is not None:
         BeerSwipe.objects.filter(pk=swipe.pk).update(updated_at=updated_at)
@@ -50,10 +50,10 @@ def _make_guest_session(claimed_by=None, token='guest-token'):
 
 
 def _make_guest_swipe(session, product_id, verdict=BeerSwipe.VERDICT_LIKE,
-                       price='5.00', updated_at=None):
+                       price='5.00', updated_at=None, boosted=False):
     swipe = GuestSwipe.objects.create(
         session=session, product_id=product_id, verdict=verdict,
-        price=Decimal(price) if price is not None else None,
+        price=Decimal(price) if price is not None else None, boosted=boosted,
     )
     if updated_at is not None:
         GuestSwipe.objects.filter(pk=swipe.pk).update(updated_at=updated_at)
@@ -105,6 +105,26 @@ class SignalExportTests(TestCase):
 
         (batch,), _ = mock_push.call_args
         self.assertEqual(batch[0]['customer_key'], '')
+
+    @patch('recommendations.services.RecommendationService.push_swipe_signals')
+    def test_boosted_flag_carried_for_member_and_guest_signals(self, mock_push):
+        mock_push.return_value = self._ok_result(2)
+        member = _make_member('boosted-member@example.com')
+        _make_beer_swipe(member, 'boosted-1', boosted=True)
+        _make_beer_swipe(member, 'normal-1', boosted=False)
+
+        session = _make_guest_session(claimed_by=None, token='boost-guest')
+        _make_guest_swipe(session, 'boosted-2', boosted=True)
+        _make_guest_swipe(session, 'normal-2', boosted=False)
+
+        export_swipe_signals()
+
+        (batch,), _ = mock_push.call_args
+        by_shopify_id = {signal['shopify_id']: signal for signal in batch}
+        self.assertTrue(by_shopify_id['boosted-1']['boosted'])
+        self.assertFalse(by_shopify_id['normal-1']['boosted'])
+        self.assertTrue(by_shopify_id['boosted-2']['boosted'])
+        self.assertFalse(by_shopify_id['normal-2']['boosted'])
 
     @patch('recommendations.services.RecommendationService.push_swipe_signals')
     def test_unclaimed_guest_exported_with_g_key(self, mock_push):
