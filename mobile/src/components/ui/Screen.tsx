@@ -15,6 +15,12 @@ interface ScreenProps {
    * their exact current layout.
    */
   maxContentWidth?: number;
+  /**
+   * Opt-in: a bar pinned below the scrolling content, always visible
+   * regardless of scroll position (e.g. a sticky "add to cart" action).
+   * Omitted entirely when not provided — existing screens are unaffected.
+   */
+  footer?: ReactNode;
 }
 
 /** Themed screen container with optional scroll + pull-to-refresh. */
@@ -25,16 +31,17 @@ export function Screen({
   onRefresh,
   padded = true,
   maxContentWidth,
+  footer,
 }: ScreenProps) {
   const content = maxContentWidth ? (
     <ContentColumn maxWidth={maxContentWidth}>{children}</ContentColumn>
   ) : (
     children
   );
-  if (!scroll) {
-    return <View style={[styles.container, padded && styles.padded]}>{content}</View>;
-  }
-  return (
+
+  const body = !scroll ? (
+    <View style={[styles.container, padded && styles.padded]}>{content}</View>
+  ) : (
     <ScrollView
       style={styles.container}
       contentContainerStyle={[padded && styles.padded, styles.grow]}
@@ -51,6 +58,23 @@ export function Screen({
       {content}
     </ScrollView>
   );
+
+  if (!footer) {
+    return body;
+  }
+
+  const footerContent = maxContentWidth ? (
+    <ContentColumn maxWidth={maxContentWidth}>{footer}</ContentColumn>
+  ) : (
+    footer
+  );
+
+  return (
+    <View style={styles.footerWrap}>
+      {body}
+      <View style={styles.footerBar}>{footerContent}</View>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -64,5 +88,16 @@ const styles = StyleSheet.create({
   },
   padded: {
     paddingHorizontal: spacing.md,
+  },
+  footerWrap: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  footerBar: {
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
 });

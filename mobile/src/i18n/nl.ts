@@ -971,6 +971,7 @@ export default {
       other: '{{count}} bieren',
     },
     soldOut: 'Uitverkocht',
+    likedOlder: 'Eerder geliket ({{count}})',
     unlike: 'Verwijderen',
     unlikeConfirm: 'Uit je likes halen?',
     unliked: 'Uit je likes gehaald',

@@ -507,10 +507,12 @@ class GuestPackTests(GuestTestBase):
         self.assertTrue(body['within_budget'])
         self.assertEqual(body['budget'], 20)
 
-        self.assertTrue(body['cart_url'].startswith('https://houseofbeers.nl/cart/'))
-        self.assertIn('9000:1', body['cart_url'])
-        self.assertIn('9001:1', body['cart_url'])
-        self.assertTrue(body['cart_url'].endswith('attributes[source]=web-bierhoppen'))
+        # Additive multi-add (PO decision 2026-12-16), never the replacing
+        # /cart/<a>:1,<b>:1 permalink.
+        self.assertTrue(body['cart_url'].startswith('https://houseofbeers.nl/cart/add?'))
+        self.assertIn('id[]=9000', body['cart_url'])
+        self.assertIn('id[]=9001', body['cart_url'])
+        self.assertIn('attributes[source]=web-bierhoppen', body['cart_url'])
 
         # Feedback payload was built from this session's swipes and attached
         kwargs = mocked.call_args.kwargs

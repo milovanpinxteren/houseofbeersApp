@@ -963,6 +963,7 @@ export default {
       one: '{{count}} beer',
       other: '{{count}} beers',
     },
+    likedOlder: 'Liked earlier ({{count}})',
     soldOut: 'Sold out',
     unlike: 'Remove',
     unlikeConfirm: 'Remove from your likes?',

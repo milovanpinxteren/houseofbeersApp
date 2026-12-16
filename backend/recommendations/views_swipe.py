@@ -44,8 +44,9 @@ def _cart_url(variant_id, source=CART_SOURCE) -> str:
     the cart page. Deliberately NOT a `/cart/<variant>:<qty>` permalink —
     those REPLACE the whole cart and jump to checkout, which is wrong for a
     single-beer tap mid-deck (PO decision 2026-12-14). The bulk liked-cart
-    endpoint below still uses the permalink form: "vul je winkelwagen" is a
-    whole-cart intent, same as the favorites/sixpack flows.
+    endpoint below uses the same additive form (`_bulk_cart_url`,
+    PO decision 2026-12-16) — a full-cart permalink scared people straight
+    into checkout, and replacing a member's existing webshop cart was hostile.
 
     `source` defaults to the member funnel's tag; the guest funnel
     (`views_guest._guest_card`) passes its own `GUEST_CART_SOURCE` so the
@@ -58,6 +59,27 @@ def _cart_url(variant_id, source=CART_SOURCE) -> str:
         f"{SHOP_BASE_URL}/cart/add?id={variant_id}&quantity=1"
         f"&attributes[source]={source}"
     )
+
+
+def _bulk_cart_url(variant_ids, source=CART_SOURCE) -> str:
+    """
+    Multi-beer "vul je winkelwagen" link (liked-cart selection, guest pack):
+    ADDITIVE multi-add (`/cart/add?id[]=...&id[]=...`), one unit of each
+    variant, landing on the cart page — same reasoning as `_cart_url` above,
+    extended to several variants in one request. Verified live on
+    houseofbeers.nl 2026-12-16: both variants are added at quantity 1 and the
+    browser lands on `/cart`; `attributes[source]` still persists as a cart
+    attribute (replacing any same-key value), so the nightly AttributedOrder
+    scan keeps attributing these orders correctly. Deliberately NOT a
+    `/cart/<a>:1,<b>:1` permalink — that REPLACES the whole cart and jumps
+    straight to checkout, which scares people off and is hostile to a member
+    who already has something in their webshop cart (PO decision 2026-12-16).
+    """
+    ids = [str(variant_id) for variant_id in variant_ids if str(variant_id or '').strip()]
+    if not ids:
+        return None
+    id_params = '&'.join(f"id[]={variant_id}" for variant_id in ids)
+    return f"{SHOP_BASE_URL}/cart/add?{id_params}&attributes[source]={source}"
 
 
 def _favorite_variants(user) -> set:
@@ -267,7 +289,7 @@ class SwipeLikedView(APIView):
 
 
 class SwipeLikedCartView(APIView):
-    """One multi-variant cart permalink for a selection of liked beers."""
+    """One additive multi-variant cart link for a selection of liked beers."""
 
     permission_classes = [IsAuthenticated]
 
@@ -307,8 +329,7 @@ class SwipeLikedCartView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        cart_path = ','.join(f"{variant_id}:1" for variant_id in variant_ids)
-        cart_url = f"{SHOP_BASE_URL}/cart/{cart_path}?attributes[source]={CART_SOURCE}"
+        cart_url = _bulk_cart_url(variant_ids, source=CART_SOURCE)
 
         track('cart_link', user=request.user, item_count=len(variant_ids),
               source=CART_SOURCE)

@@ -33,9 +33,7 @@ from .services_guest import (
     start_guest_session,
 )
 from .services_swipe import VALID_VERDICTS, CatalogUnavailable, recompute_taste_profile
-# Same storefront base as the member swipe feature / favorites / app-shop.
-from .views import SHOP_BASE_URL
-from .views_swipe import _card, _cart_url
+from .views_swipe import _bulk_cart_url, _card, _cart_url
 
 logger = logging.getLogger(__name__)
 
@@ -398,10 +396,7 @@ class GuestPackView(APIView):
             if variant_id:
                 variant_ids.append(variant_id)
 
-        cart_url = None
-        if variant_ids:
-            cart_path = ','.join(f"{variant_id}:1" for variant_id in variant_ids)
-            cart_url = f"{SHOP_BASE_URL}/cart/{cart_path}?attributes[source]={GUEST_CART_SOURCE}"
+        cart_url = _bulk_cart_url(variant_ids, source=GUEST_CART_SOURCE) if variant_ids else None
 
         # Stamped once — a pack re-request (editing locked/excluded slots)
         # must not move the funnel's "first pack built" timestamp.

@@ -426,41 +426,70 @@ export default function BierhoppenScreen() {
           <>
             {likedToday.map((card) => {
               const picked = selected.has(card.product_id);
+              const favorited = favoriteIds.has(card.product_id) || card.is_favorite;
+              const favoriteBusy = busyFavorites.has(card.product_id);
               return (
-                <Card
-                  key={card.product_id}
-                  onPress={() => toggleSelected(card.product_id)}
-                  style={styles.recapRow}
-                  padded={false}
-                >
+                <Card key={card.product_id} style={styles.recapRow} padded={false}>
                   <View style={styles.recapRowInner}>
-                    <View style={[styles.checkbox, picked && styles.checkboxOn]}>
-                      {picked && (
-                        <Ionicons name="checkmark" size={14} color={colors.background} />
-                      )}
-                    </View>
-                    {card.image_url ? (
-                      <Image
-                        source={{ uri: shopifyImage(card.image_url, IMAGE_WIDTH.thumb) }}
-                        style={styles.recapThumb}
-                        resizeMode="cover"
-                      />
-                    ) : (
-                      <View style={[styles.recapThumb, styles.recapThumbEmpty]}>
-                        <Ionicons name="beer-outline" size={18} color={colors.textMuted} />
+                    {/* Selection toggle lives in its own Pressable, separate
+                        from the favorite button below — nesting Pressables
+                        here would double-trigger on react-native-web (same
+                        reason bierhoppen-liked.tsx keeps its row actions
+                        outside the row's own Pressable). */}
+                    <Pressable
+                      onPress={() => toggleSelected(card.product_id)}
+                      style={({ pressed }) => [
+                        styles.recapSelectArea,
+                        pressed && { opacity: 0.85 },
+                      ]}
+                    >
+                      <View style={[styles.checkbox, picked && styles.checkboxOn]}>
+                        {picked && (
+                          <Ionicons name="checkmark" size={14} color={colors.background} />
+                        )}
                       </View>
-                    )}
-                    <View style={styles.recapText}>
-                      <Text style={styles.recapName} numberOfLines={2}>
-                        {card.title}
-                      </Text>
-                      {!!card.vendor && (
-                        <Text style={styles.recapVendor} numberOfLines={1}>
-                          {card.vendor}
-                        </Text>
+                      {card.image_url ? (
+                        <Image
+                          source={{ uri: shopifyImage(card.image_url, IMAGE_WIDTH.thumb) }}
+                          style={styles.recapThumb}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <View style={[styles.recapThumb, styles.recapThumbEmpty]}>
+                          <Ionicons name="beer-outline" size={18} color={colors.textMuted} />
+                        </View>
                       )}
+                      <View style={styles.recapText}>
+                        <Text style={styles.recapName} numberOfLines={2}>
+                          {card.title}
+                        </Text>
+                        {!!card.vendor && (
+                          <Text style={styles.recapVendor} numberOfLines={1}>
+                            {card.vendor}
+                          </Text>
+                        )}
+                      </View>
+                    </Pressable>
+                    <View style={styles.recapRight}>
+                      <Text style={styles.recapPrice}>{priceLabel(card.price)}</Text>
+                      <Pressable
+                        onPress={() => toggleFavorite(card)}
+                        disabled={favoriteBusy}
+                        hitSlop={8}
+                        accessibilityLabel={t('swipe.favorite')}
+                        style={({ pressed }) => [
+                          styles.recapHeartBtn,
+                          pressed && { opacity: 0.6 },
+                          favoriteBusy && { opacity: 0.4 },
+                        ]}
+                      >
+                        <Ionicons
+                          name={favorited ? 'heart' : 'heart-outline'}
+                          size={16}
+                          color={favorited ? colors.secondary : colors.textMuted}
+                        />
+                      </Pressable>
                     </View>
-                    <Text style={styles.recapPrice}>{priceLabel(card.price)}</Text>
                   </View>
                 </Card>
               );
@@ -644,6 +673,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
     padding: spacing.md,
+  },
+  recapSelectArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  recapRight: {
+    alignItems: 'flex-end',
+    gap: 4,
+  },
+  recapHeartBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceHigh,
   },
   checkbox: {
     width: 22,

@@ -53,6 +53,7 @@ export default function BierhoppenLikedScreen() {
   /** beer_id → favorite row id (the delete endpoint needs the row id). */
   const [favoriteIds, setFavoriteIds] = useState<Map<string, number>>(new Map());
   const [busyFavorites, setBusyFavorites] = useState<Set<string>>(new Set());
+  const [olderExpanded, setOlderExpanded] = useState(false);
 
   const load = useCallback(async () => {
     const [likedResult, favoritesResult] = await Promise.allSettled([
@@ -188,6 +189,14 @@ export default function BierhoppenLikedScreen() {
     }
   }
 
+  /** Local calendar date as YYYY-MM-DD, same idiom as todayIso() in api/swipe.ts. */
+  function localDateIso(isoDateTime: string): string {
+    const d = new Date(isoDateTime);
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${d.getFullYear()}-${month}-${day}`;
+  }
+
   /** "Stout · 10.5% · 3.92 ★ (15.2k)" — whatever of it we actually have. */
   function metaLine(beer: LikedBeer): string {
     const parts: string[] = [];
@@ -246,8 +255,152 @@ export default function BierhoppenLikedScreen() {
   ).length;
   const anyBuyable = beers.some((beer) => beer.buyable);
 
+  // Newest-first list: the first beer's local calendar date is the most
+  // recent swipe-session date. Everything else collapses under a toggle.
+  const recentDate = beers.length > 0 ? localDateIso(beers[0].liked_at) : null;
+  const recent = recentDate ? beers.filter((beer) => localDateIso(beer.liked_at) === recentDate) : beers;
+  const older = recentDate ? beers.filter((beer) => localDateIso(beer.liked_at) !== recentDate) : [];
+
+  function renderRow(beer: LikedBeer) {
+    const picked = selected.has(beer.product_id);
+    const favorited = favoriteIds.has(beer.product_id) || beer.is_favorite;
+    const confirming = confirmingId === beer.product_id;
+
+    return (
+      <Card key={beer.product_id} style={styles.row} padded={false}>
+        <Pressable
+          onPress={() => {
+            if (selectMode) {
+              if (beer.buyable) toggleSelected(beer.product_id);
+              return;
+            }
+            openUrl(beer.product_url);
+          }}
+          onLongPress={() => startSelecting(beer)}
+          delayLongPress={350}
+          style={({ pressed }) => [styles.rowInner, pressed && { opacity: 0.85 }]}
+        >
+          {selectMode && (
+            <View
+              style={[
+                styles.checkbox,
+                picked && styles.checkboxOn,
+                !beer.buyable && styles.checkboxOff,
+              ]}
+            >
+              {picked && <Ionicons name="checkmark" size={13} color={colors.background} />}
+            </View>
+          )}
+
+          {beer.image_url ? (
+            <Image
+              source={{ uri: shopifyImage(beer.image_url, IMAGE_WIDTH.thumb) }}
+              style={[styles.thumb, !beer.buyable && styles.dimmed]}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={[styles.thumb, styles.thumbPlaceholder]}>
+              <Ionicons name="beer-outline" size={22} color={colors.textMuted} />
+            </View>
+          )}
+
+          <View style={[styles.rowText, !beer.buyable && styles.dimmed]}>
+            <Text style={styles.rowTitle} numberOfLines={2}>
+              {beer.title}
+            </Text>
+            {!!beer.vendor && (
+              <Text style={styles.rowVendor} numberOfLines={1}>
+                {beer.vendor}
+              </Text>
+            )}
+            {!!metaLine(beer) && (
+              <Text style={styles.rowMeta} numberOfLines={1}>
+                {metaLine(beer)}
+              </Text>
+            )}
+          </View>
+
+          <View style={styles.rowRight}>
+            <Text style={[styles.rowPrice, !beer.buyable && styles.rowPriceMuted]}>
+              {priceLabel(beer.price)}
+            </Text>
+            {!beer.buyable && <Badge value={t('swipe.soldOut')} color={colors.textMuted} soft />}
+          </View>
+        </Pressable>
+
+        {!selectMode && (
+          <View style={styles.rowActions}>
+            <IconAction
+              icon={favorited ? 'heart' : 'heart-outline'}
+              color={favorited ? colors.secondary : colors.textMuted}
+              label={t('swipe.favorite')}
+              disabled={busyFavorites.has(beer.product_id)}
+              onPress={() => toggleFavorite(beer)}
+            />
+            {canShareBeer() && (
+              <IconAction
+                icon="share-social-outline"
+                label={t('swipe.share')}
+                onPress={() => shareBeer(beer.title, beer.product_url)}
+              />
+            )}
+            {beer.buyable && beer.cart_url && (
+              <IconAction
+                icon="cart-outline"
+                color={colors.primary}
+                label={t('swipe.order')}
+                onPress={() => openUrl(beer.cart_url as string)}
+              />
+            )}
+            <View style={styles.rowActionsSpacer} />
+            <IconAction
+              icon="close-circle-outline"
+              label={t('swipe.unlike')}
+              onPress={() => setConfirmingId(confirming ? null : beer.product_id)}
+            />
+          </View>
+        )}
+
+        {confirming && (
+          <View style={styles.confirmBar}>
+            <Text style={styles.confirmText}>{t('swipe.unlikeConfirm')}</Text>
+            <Pressable
+              onPress={() => setConfirmingId(null)}
+              hitSlop={6}
+              style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.7 }]}
+            >
+              <Text style={styles.confirmCancel}>{t('common.cancel')}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => confirmUnlike(beer)}
+              hitSlop={6}
+              style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.7 }]}
+            >
+              <Text style={styles.confirmYes}>{t('swipe.unlike')}</Text>
+            </Pressable>
+          </View>
+        )}
+      </Card>
+    );
+  }
+
   return (
-    <Screen refreshing={refreshing} onRefresh={handleRefresh} maxContentWidth={640}>
+    <Screen
+      refreshing={refreshing}
+      onRefresh={handleRefresh}
+      maxContentWidth={640}
+      footer={
+        selectMode ? (
+          <Button
+            label={t('swipe.fillCartCount', { count: selectedCount })}
+            icon="cart"
+            onPress={fillCart}
+            loading={cartBusy}
+            disabled={selectedCount === 0}
+          />
+        ) : undefined
+      }
+    >
       <View style={styles.head}>
         <Text style={styles.count}>{t('swipe.likedCount', { count: beers.length })}</Text>
         {anyBuyable && (
@@ -263,141 +416,25 @@ export default function BierhoppenLikedScreen() {
         )}
       </View>
 
-      {beers.map((beer) => {
-        const picked = selected.has(beer.product_id);
-        const favorited = favoriteIds.has(beer.product_id) || beer.is_favorite;
-        const confirming = confirmingId === beer.product_id;
+      {recent.map(renderRow)}
 
-        return (
-          <Card key={beer.product_id} style={styles.row} padded={false}>
-            <Pressable
-              onPress={() => {
-                if (selectMode) {
-                  if (beer.buyable) toggleSelected(beer.product_id);
-                  return;
-                }
-                openUrl(beer.product_url);
-              }}
-              onLongPress={() => startSelecting(beer)}
-              delayLongPress={350}
-              style={({ pressed }) => [styles.rowInner, pressed && { opacity: 0.85 }]}
-            >
-              {selectMode && (
-                <View
-                  style={[
-                    styles.checkbox,
-                    picked && styles.checkboxOn,
-                    !beer.buyable && styles.checkboxOff,
-                  ]}
-                >
-                  {picked && <Ionicons name="checkmark" size={13} color={colors.background} />}
-                </View>
-              )}
-
-              {beer.image_url ? (
-                <Image
-                  source={{ uri: shopifyImage(beer.image_url, IMAGE_WIDTH.thumb) }}
-                  style={[styles.thumb, !beer.buyable && styles.dimmed]}
-                  resizeMode="cover"
-                />
-              ) : (
-                <View style={[styles.thumb, styles.thumbPlaceholder]}>
-                  <Ionicons name="beer-outline" size={22} color={colors.textMuted} />
-                </View>
-              )}
-
-              <View style={[styles.rowText, !beer.buyable && styles.dimmed]}>
-                <Text style={styles.rowTitle} numberOfLines={2}>
-                  {beer.title}
-                </Text>
-                {!!beer.vendor && (
-                  <Text style={styles.rowVendor} numberOfLines={1}>
-                    {beer.vendor}
-                  </Text>
-                )}
-                {!!metaLine(beer) && (
-                  <Text style={styles.rowMeta} numberOfLines={1}>
-                    {metaLine(beer)}
-                  </Text>
-                )}
-              </View>
-
-              <View style={styles.rowRight}>
-                <Text style={[styles.rowPrice, !beer.buyable && styles.rowPriceMuted]}>
-                  {priceLabel(beer.price)}
-                </Text>
-                {!beer.buyable && (
-                  <Badge value={t('swipe.soldOut')} color={colors.textMuted} soft />
-                )}
-              </View>
-            </Pressable>
-
-            {!selectMode && (
-              <View style={styles.rowActions}>
-                <IconAction
-                  icon={favorited ? 'heart' : 'heart-outline'}
-                  color={favorited ? colors.secondary : colors.textMuted}
-                  label={t('swipe.favorite')}
-                  disabled={busyFavorites.has(beer.product_id)}
-                  onPress={() => toggleFavorite(beer)}
-                />
-                {canShareBeer() && (
-                  <IconAction
-                    icon="share-social-outline"
-                    label={t('swipe.share')}
-                    onPress={() => shareBeer(beer.title, beer.product_url)}
-                  />
-                )}
-                {beer.buyable && beer.cart_url && (
-                  <IconAction
-                    icon="cart-outline"
-                    color={colors.primary}
-                    label={t('swipe.order')}
-                    onPress={() => openUrl(beer.cart_url as string)}
-                  />
-                )}
-                <View style={styles.rowActionsSpacer} />
-                <IconAction
-                  icon="close-circle-outline"
-                  label={t('swipe.unlike')}
-                  onPress={() => setConfirmingId(confirming ? null : beer.product_id)}
-                />
-              </View>
-            )}
-
-            {confirming && (
-              <View style={styles.confirmBar}>
-                <Text style={styles.confirmText}>{t('swipe.unlikeConfirm')}</Text>
-                <Pressable
-                  onPress={() => setConfirmingId(null)}
-                  hitSlop={6}
-                  style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.7 }]}
-                >
-                  <Text style={styles.confirmCancel}>{t('common.cancel')}</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => confirmUnlike(beer)}
-                  hitSlop={6}
-                  style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.7 }]}
-                >
-                  <Text style={styles.confirmYes}>{t('swipe.unlike')}</Text>
-                </Pressable>
-              </View>
-            )}
-          </Card>
-        );
-      })}
-
-      {selectMode && (
-        <Button
-          label={t('swipe.fillCartCount', { count: selectedCount })}
-          icon="cart"
-          onPress={fillCart}
-          loading={cartBusy}
-          disabled={selectedCount === 0}
-          style={styles.cartButton}
-        />
+      {older.length > 0 && (
+        <Pressable
+          onPress={() => setOlderExpanded((prev) => !prev)}
+          style={({ pressed }) => [styles.olderToggle, pressed && { opacity: 0.7 }]}
+        >
+          <Text style={styles.olderToggleText}>
+            {t('swipe.likedOlder', { count: older.length })}
+          </Text>
+          <Ionicons
+            name={olderExpanded ? 'chevron-up' : 'chevron-down'}
+            size={16}
+            color={colors.textMuted}
+          />
+        </Pressable>
       )}
+
+      {olderExpanded && older.map(renderRow)}
     </Screen>
   );
 }
@@ -576,8 +613,16 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     color: colors.error,
   },
-  cartButton: {
-    marginTop: spacing.sm,
-    marginBottom: spacing.lg,
+  olderToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    minHeight: 44,
+    marginBottom: spacing.sm,
+  },
+  olderToggleText: {
+    ...type.label,
+    color: colors.textMuted,
   },
 });

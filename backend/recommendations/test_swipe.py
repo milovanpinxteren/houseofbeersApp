@@ -1045,10 +1045,12 @@ class LikedListTests(SwipeTestBase):
             next(p['variant_id'] for p in self.products if str(p['id']) == pid)
             for pid in self.liked[:2]
         ]
-        path = cart_url.split('/cart/')[1].split('?')[0]
-        self.assertEqual(set(path.split(',')),
-                         {f"{variant}:1" for variant in variants})
-        self.assertTrue(cart_url.endswith('?attributes[source]=app-bierhoppen'))
+        # Additive multi-add (PO decision 2026-12-16), never the replacing
+        # /cart/<a>:1,<b>:1 permalink.
+        self.assertTrue(cart_url.startswith('https://houseofbeers.nl/cart/add?'))
+        for variant in variants:
+            self.assertEqual(cart_url.count(f"id[]={variant}"), 1)
+        self.assertIn('attributes[source]=app-bierhoppen', cart_url)
 
     def test_cart_link_requires_a_buyable_selection(self):
         prime_cache([p for p in self.products
